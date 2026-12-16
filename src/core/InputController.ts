@@ -19,6 +19,7 @@ const DIGIT_SLOTS: Record<string, number> = {
   Digit5: 4,
   Digit6: 5,
   Digit7: 6,
+  Digit8: 7,
 };
 
 export class InputController {
@@ -27,10 +28,12 @@ export class InputController {
   private interactQueued = false;
   private plowToggleQueued = false;
   private bucketToggleQueued = false;
+  private mountToggleQueued = false;
   private slotQueued: number | null = null;
   private wheelDelta = 0;
   private toggleBagQueued = false;
   private toggleGuideQueued = false;
+  private toggleMapQueued = false;
   private escapeQueued = false;
   private readonly virtualMove = new THREE.Vector2();
 
@@ -73,6 +76,7 @@ export class InputController {
       event.preventDefault();
       if (!event.repeat) {
         this.plowToggleQueued = true;
+        this.mountToggleQueued = true;
       }
       return;
     }
@@ -100,6 +104,12 @@ export class InputController {
     if ((event.code === 'KeyH' || (event.code === 'Slash' && event.shiftKey)) && !event.repeat) {
       event.preventDefault();
       this.toggleGuideQueued = true;
+      return;
+    }
+
+    if (event.code === 'KeyM' && !event.repeat) {
+      event.preventDefault();
+      this.toggleMapQueued = true;
       return;
     }
 
@@ -158,6 +168,10 @@ export class InputController {
     this.bucketToggleQueued = true;
   }
 
+  triggerMountToggle(): void {
+    this.mountToggleQueued = true;
+  }
+
   readMovement(target: THREE.Vector2): THREE.Vector2 {
     let x = this.virtualMove.x;
     let y = this.virtualMove.y;
@@ -201,6 +215,13 @@ export class InputController {
     return true;
   }
 
+  consumeMountToggle(): boolean {
+    if (!this.mountToggleQueued) return false;
+    this.mountToggleQueued = false;
+    this.plowToggleQueued = false;
+    return true;
+  }
+
   consumeSlotSelection(): number | null {
     const slot = this.slotQueued;
     this.slotQueued = null;
@@ -222,6 +243,12 @@ export class InputController {
   consumeToggleGuide(): boolean {
     if (!this.toggleGuideQueued) return false;
     this.toggleGuideQueued = false;
+    return true;
+  }
+
+  consumeToggleMap(): boolean {
+    if (!this.toggleMapQueued) return false;
+    this.toggleMapQueued = false;
     return true;
   }
 

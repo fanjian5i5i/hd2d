@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export type WeatherType = 'sunny' | 'breezy' | 'rainy' | 'misty';
+export type WeatherType = 'sunny' | 'breezy' | 'rainy' | 'misty' | 'snowy';
 
 export interface WeatherPreset {
   type: WeatherType;
@@ -59,9 +59,20 @@ const PRESETS: Record<WeatherType, WeatherPreset> = {
     hemiIntensity: 0.88,
     windStrength: 0.7,
   },
+  snowy: {
+    type: 'snowy',
+    label: 'Snowy',
+    skyColor: new THREE.Color(0xcfe1f0),
+    fogColor: new THREE.Color(0xdbeaf5),
+    fogDensity: 0.015,
+    sunColor: new THREE.Color(0xe6f2ff),
+    sunIntensity: 2.1,
+    hemiIntensity: 0.94,
+    windStrength: 1.35,
+  },
 };
 
-export const WEATHER_CYCLE: WeatherType[] = ['sunny', 'breezy', 'rainy', 'misty'];
+export const WEATHER_CYCLE: WeatherType[] = ['sunny', 'breezy', 'rainy', 'misty', 'snowy'];
 
 export class WeatherSystem {
   readonly group = new THREE.Group();
@@ -70,6 +81,9 @@ export class WeatherSystem {
   private readonly rainCount = 340;
   private readonly rainMesh: THREE.InstancedMesh;
   private readonly rainPositions: Float32Array;
+  private readonly snowCount = 260;
+  private readonly snowMesh: THREE.InstancedMesh;
+  private readonly snowPositions: Float32Array;
   private readonly petalCount = 70;
   private readonly petalMesh: THREE.InstancedMesh;
   private readonly petalPositions: Float32Array;
@@ -94,6 +108,25 @@ export class WeatherSystem {
       this.rainPositions[i * 3 + 2] = (Math.random() - 0.5) * 30;
     }
     this.group.add(this.rainMesh);
+
+    // Drifting pixel-style snowflakes
+    const snowGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+    const snowMat = new THREE.MeshBasicMaterial({
+      color: 0xf4faff,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    this.snowMesh = new THREE.InstancedMesh(snowGeo, snowMat, this.snowCount);
+    this.snowMesh.frustumCulled = false;
+    this.snowMesh.visible = false;
+    this.snowPositions = new Float32Array(this.snowCount * 3);
+    for (let i = 0; i < this.snowCount; i++) {
+      this.snowPositions[i * 3] = (Math.random() - 0.5) * 36;
+      this.snowPositions[i * 3 + 1] = Math.random() * 14;
+      this.snowPositions[i * 3 + 2] = (Math.random() - 0.5) * 32;
+    }
+    this.group.add(this.snowMesh);
 
     // Floating sunlit pollen / blossom petals
     const petalGeo = new THREE.PlaneGeometry(0.16, 0.12);
@@ -126,6 +159,7 @@ export class WeatherSystem {
   setWeather(type: WeatherType): WeatherPreset {
     this.current = type;
     this.rainMesh.visible = type === 'rainy';
+    this.snowMesh.visible = type === 'snowy';
     this.petalMesh.visible = type === 'breezy' || type === 'sunny';
     const mat = this.petalMesh.material as THREE.MeshBasicMaterial;
     mat.color.setHex(type === 'breezy' ? 0xffdce6 : 0xfff5c0);
@@ -166,6 +200,34 @@ export class WeatherSystem {
         this.rainMesh.setMatrixAt(i, this.dummy.matrix);
       }
       this.rainMesh.instanceMatrix.needsUpdate = true;
+    } else if (this.current === 'snowy') {
+      for (let i = 0; i < this.snowCount; i++) {
+        const idx = i * 3;
+        const sway = Math.sin(elapsed * 1.7 + i * 0.9) * 0.9;
+        this.snowPositions[idx] += (sway - 0.65) * delta;
+        this.snowPositions[idx + 1] -= (1.85 + (i % 4) * 0.32) * delta;
+        this.snowPositions[idx + 2] += Math.cos(elapsed * 1.3 + i * 0.7) * 0.55 * delta;
+
+        if (this.snowPositions[idx + 1] < 0.08) {
+          this.snowPositions[idx] = (Math.random() - 0.5) * 36;
+          this.snowPositions[idx + 1] = 11 + Math.random() * 4;
+          this.snowPositions[idx + 2] = (Math.random() - 0.5) * 32;
+        }
+        if (this.snowPositions[idx] < -18) this.snowPositions[idx] = 18;
+        if (this.snowPositions[idx] > 18) this.snowPositions[idx] = -18;
+
+        this.dummy.position.set(
+          focus.x + this.snowPositions[idx],
+          this.snowPositions[idx + 1],
+          focus.z + this.snowPositions[idx + 2],
+        );
+        this.dummy.rotation.set(elapsed * 0.9 + i, elapsed * 1.1 + i * 0.5, 0);
+        const s = 0.72 + (i % 3) * 0.24;
+        this.dummy.scale.set(s, s, s);
+        this.dummy.updateMatrix();
+        this.snowMesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      this.snowMesh.instanceMatrix.needsUpdate = true;
     } else if (this.current === 'breezy' || this.current === 'sunny') {
       const driftX = this.current === 'breezy' ? 2.6 : 0.45;
       const fallY = this.current === 'breezy' ? 0.85 : 0.18;

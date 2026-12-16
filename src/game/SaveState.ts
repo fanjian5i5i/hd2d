@@ -25,6 +25,16 @@ export interface SavedFence {
   tileZ: number;
 }
 
+export interface SavedPaver {
+  tileX: number;
+  tileZ: number;
+}
+
+export interface SavedClearedTile {
+  tileX: number;
+  tileZ: number;
+}
+
 export interface SavedShed {
   x: number;
   z: number;
@@ -42,6 +52,7 @@ export interface SavedAnimal {
   homeZ: number;
   isBaby: boolean;
   babyTimer: number;
+  friendliness?: number;
 }
 
 export interface SaveData {
@@ -64,9 +75,12 @@ export interface SaveData {
   inventory: InventoryState;
   farmland: SavedFarmlandTile[];
   placedFences: SavedFence[];
+  placedPavers?: SavedPaver[];
+  clearedTerrainTiles?: SavedClearedTile[];
   sheds: SavedShed[];
   choppedTrees: string[];
   clearedProps: string[];
+  tamedWildIds?: string[];
   animals: SavedAnimal[];
   extraPondFish: Array<'gold' | 'blue'>;
 }

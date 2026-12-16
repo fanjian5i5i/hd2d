@@ -26,7 +26,7 @@
           <div class="xp-bar" title="Farm Level Progress (Daily Production)">
             <div id="xp-bar-fill"></div>
           </div>
-          <span class="controls-hint">WASD move &middot; 1-7 tools &middot; E / Click act &middot; B bag</span>
+          <span class="controls-hint">WASD move &middot; 1-8 tools &middot; E / Click act &middot; B bag</span>
         </div>
 
         <div class="top-right-group">
@@ -47,6 +47,83 @@
       <div id="toast" role="status" aria-live="polite"></div>
       <div id="action-prompt" aria-live="polite"></div>
 
+      <!-- Animal Proximity Info Popup (top-left below top bar) -->
+      <aside id="animal-info-card" class="hud-panel animal-info-card" aria-live="polite" aria-label="Nearby Animal Info">
+        <div class="animal-info-header">
+          <strong id="animal-info-name">Bella</strong>
+          <span id="animal-info-stage" class="pill-tag">Adult</span>
+        </div>
+        <div id="animal-info-meta" class="animal-info-meta">Horse &middot; Mare &#9792;</div>
+        <div class="animal-info-bar-row">
+          <span id="animal-info-bar-label">&#9829; Friendliness</span>
+          <strong id="animal-info-bar-value">0 / 100</strong>
+        </div>
+        <div class="animal-info-bar">
+          <div id="animal-info-bar-fill"></div>
+        </div>
+        <div id="animal-info-hint" class="animal-info-hint">Pet [E] / Feed Seeds [4]</div>
+      </aside>
+
+      <!-- Compact HUD Minimap (top-right below top bar; click/tap or press M to expand) -->
+      <aside
+        id="minimap-panel"
+        class="hud-panel minimap-panel hidden"
+        role="button"
+        tabindex="0"
+        title="Click or press M to open World Map"
+        aria-label="Farm Minimap — click to expand World Map"
+      >
+        <div class="minimap-frame">
+          <canvas id="minimap-canvas" width="128" height="128"></canvas>
+          <span class="minimap-north" aria-hidden="true">N</span>
+          <span class="minimap-expand-tag" aria-hidden="true">M</span>
+        </div>
+        <div class="minimap-footer">
+          <span class="minimap-home-dot" aria-hidden="true"></span>
+          <span id="minimap-home-dist">Base Farm</span>
+        </div>
+      </aside>
+
+      <!-- Expanded World Map Modal -->
+      <div id="world-map-overlay" class="world-map-overlay" role="dialog" aria-modal="true" aria-label="Expanded World Map">
+        <section id="world-map-panel" class="world-map-panel">
+          <div class="modal-header world-map-header">
+            <h2>World Map</h2>
+            <div class="world-map-toolbar">
+              <button id="world-map-center-player" class="world-map-btn active" type="button">Player</button>
+              <button id="world-map-center-home" class="world-map-btn" type="button">Home</button>
+              <button id="world-map-zoom-out" class="world-map-btn icon" type="button" title="Zoom Out">&minus;</button>
+              <button id="world-map-zoom-in" class="world-map-btn icon" type="button" title="Zoom In">+</button>
+              <button id="world-map-close-btn" class="close-btn" type="button" aria-label="Close world map">&times;</button>
+            </div>
+          </div>
+
+          <div id="world-map-status" class="world-map-status">Home: Base Farm &middot; Tractor: Nearby</div>
+
+          <div class="world-map-content">
+            <div class="world-map-canvas-wrap">
+              <canvas id="world-map-canvas" width="360" height="360"></canvas>
+              <span class="world-map-compass" aria-hidden="true">N</span>
+            </div>
+
+            <div class="world-map-legend" aria-label="Map Legend">
+              <div class="legend-item"><span class="legend-swatch player"></span>Player</div>
+              <div class="legend-item"><span class="legend-swatch home"></span>Home Base</div>
+              <div class="legend-item"><span class="legend-swatch tractor"></span>Tractor</div>
+              <div class="legend-item"><span class="legend-swatch lake"></span>Lake / Fish</div>
+              <div class="legend-item"><span class="legend-swatch tree"></span>Trees (Wood)</div>
+              <div class="legend-item"><span class="legend-swatch rock"></span>Rocks (Stone)</div>
+              <div class="legend-item"><span class="legend-swatch flora"></span>Bushes / Seeds</div>
+              <div class="legend-item"><span class="legend-swatch wild"></span>Wild Animals</div>
+              <div class="legend-item"><span class="legend-swatch farm-animal"></span>Farm Animals</div>
+              <div class="legend-item"><span class="legend-swatch shed"></span>Animal Sheds</div>
+              <div class="legend-item"><span class="legend-swatch farmland"></span>Farmland</div>
+              <div class="legend-item"><span class="legend-swatch snow"></span>Snow Biome</div>
+            </div>
+          </div>
+        </section>
+      </div>
+
       <!-- Mobile / Touch Virtual Controls (hidden on desktop) -->
       <div id="touch-controls" aria-label="Touch controls">
         <div id="touch-joystick" role="slider" aria-label="Move joystick" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -58,6 +135,7 @@
             <button id="touch-bucket-btn" class="touch-btn secondary" type="button">Bucket ON</button>
             <button id="touch-plow-btn" class="touch-btn secondary" type="button">Plow ON</button>
           </div>
+          <button id="touch-ride-btn" class="touch-btn ride-btn" type="button">RIDE</button>
           <button id="touch-act-btn" class="touch-btn primary" type="button">ACT</button>
         </div>
       </div>
@@ -146,6 +224,20 @@
           </svg>
           <span class="slot-label">Shed</span>
         </button>
+
+        <button class="hotbar-slot" type="button" data-slot="7" title="Stone Paver — Place crafted stone pavers onto open ground">
+          <span class="slot-key">8</span>
+          <span class="slot-badge" id="hotbar-paver-count">0</span>
+          <svg class="slot-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="10" fill="#596068"/>
+            <rect x="3" y="4" width="5" height="4" fill="#9ea6b0"/>
+            <rect x="3" y="4" width="5" height="1" fill="#c7cfd9"/>
+            <rect x="9" y="4" width="4" height="4" fill="#88909a"/>
+            <rect x="3" y="9" width="4" height="3" fill="#848c96"/>
+            <rect x="8" y="9" width="5" height="3" fill="#9aa2ac"/>
+          </svg>
+          <span class="slot-label">Paver</span>
+        </button>
       </nav>
 
       <!-- Bag / Inventory Modal -->
@@ -186,6 +278,13 @@
               <button id="bag-place-shed" class="action-btn" type="button">Build</button>
             </div>
           </div>
+          <div class="bag-mat-row">
+            <span>Stone Pavers</span>
+            <div class="bag-mat-actions">
+              <strong id="bag-pavers">0</strong>
+              <button id="bag-place-paver" class="action-btn" type="button">Build</button>
+            </div>
+          </div>
         </div>
 
         <div class="bag-section-title">Vegetables &amp; Seeds (s: seeds | count: harvested)</div>
@@ -201,8 +300,10 @@
 
         <div class="craft-summary">
           <span>Wood: <strong id="craft-wood">10</strong></span>
+          <span>Stone: <strong id="craft-stone">0</strong></span>
           <span>Fences: <strong id="craft-fences">2</strong></span>
           <span>Sheds: <strong id="craft-sheds">0</strong></span>
+          <span>Pavers: <strong id="craft-pavers">0</strong></span>
         </div>
 
         <div class="craft-list">
@@ -214,6 +315,17 @@
             <div class="recipe-actions">
               <button id="craft-fence-1" class="action-btn" type="button">Craft &times;1</button>
               <button id="craft-fence-5" class="action-btn" type="button">Craft &times;5</button>
+            </div>
+          </div>
+
+          <div class="craft-recipe">
+            <div class="recipe-info">
+              <strong>Stone Paver</strong>
+              <span>2 Stone &rarr; 1 Placeable Stone Paver</span>
+            </div>
+            <div class="recipe-actions">
+              <button id="craft-paver-1" class="action-btn" type="button">Craft &times;1</button>
+              <button id="craft-paver-5" class="action-btn" type="button">Craft &times;5</button>
             </div>
           </div>
 
@@ -262,20 +374,21 @@
           <article class="guide-section">
             <h3>1. Controls</h3>
             <ul>
-              <li><strong>Desktop:</strong> <code>WASD</code> / Arrow keys to move &amp; drive, <code>1&ndash;7</code> or mouse wheel to switch tools, <code>E</code> / <code>Space</code> / Click to interact, <code>B</code> for Bag, <code>H</code> or <code>?</code> for Guide, <code>Esc</code> to close modals.</li>
-              <li><strong>Mobile / Touch:</strong> Use the bottom-left <strong>virtual joystick</strong> to walk or steer the tractor, tap <strong>ACT</strong> on the bottom-right to interact or use tools, and tap <strong>Bucket</strong> / <strong>Plow</strong> while driving.</li>
+              <li><strong>Desktop:</strong> <code>WASD</code> / Arrow keys to move &amp; drive, <code>1&ndash;8</code> or mouse wheel to switch tools, <code>E</code> / <code>Space</code> / Click to interact, <code>F</code> to ride/dismount bonded large animals (or toggle tractor plow), <code>M</code> (or click minimap) for World Map, <code>B</code> for Bag, <code>H</code> or <code>?</code> for Guide, <code>Esc</code> to close modals.</li>
+              <li><strong>Mobile / Touch:</strong> Use the bottom-left <strong>virtual joystick</strong> to walk, ride, or steer the tractor, tap <strong>ACT</strong> to interact, tap <strong>RIDE / DISMOUNT</strong> when near a bonded large animal, tap the <strong>Minimap</strong> to open the World Map, and tap <strong>Bucket</strong> / <strong>Plow</strong> while driving.</li>
             </ul>
           </article>
 
           <article class="guide-section">
-            <h3>2. Tools &amp; Hotbar</h3>
+            <h3>2. Tools, Hotbar &amp; Action Animations</h3>
             <ul>
-              <li><strong>[1] Hand:</strong> Pet animals, harvest ripe crops, fish at ponds/lakes, trade with the Merchant, sell at the Shipping Bin, enter the Farmhouse, or assign Animal Shed species.</li>
-              <li><strong>[2] Axe:</strong> Chop down Oak &amp; Pine trees for Wood.</li>
-              <li><strong>[3] Shovel:</strong> Till raw grass, moss, or dirt into farmland plots.</li>
-              <li><strong>[4] Seeds:</strong> Plant seeds on tilled soil. Press <code>4</code> again (or pick in Bag) to cycle all 12 vegetables.</li>
-              <li><strong>[5] Watering Can:</strong> Water crops (10/10 capacity). Refill at the Well, farm Pond, or any procedural Lake/Pond.</li>
-              <li><strong>[6] Fence &amp; [7] Animal Shed:</strong> Place crafted fences and breeding sheds onto open ground.</li>
+              <li>Your currently equipped item renders visibly in your farmer&rsquo;s hand with a snappy switch pop &amp; sparkle whenever you change slots (<code>1&ndash;8</code>, mouse wheel, click, or mobile tap).</li>
+              <li><strong>[1] Hand:</strong> Pet or tame animals, harvest ripe crops, cast your <strong>Fishing Rod</strong> with line &amp; bobber at ponds/lakes, trade with the Merchant, sell at the Shipping Bin, enter the Farmhouse, or assign Animal Shed species.</li>
+              <li><strong>[2] Axe:</strong> Overhead chop swing to fell Oak, Pine &amp; Snow-Pine trees for Wood.</li>
+              <li><strong>[3] Shovel:</strong> Thrust &amp; scoop to till raw grass, moss, snow, or dirt into farmland plots.</li>
+              <li><strong>[4] Seeds:</strong> Scatter-sow seeds on tilled soil (or feed wild animals!). Press <code>4</code> again (or pick in Bag) to cycle all 12 vegetables.</li>
+              <li><strong>[5] Watering Can:</strong> Tilt-and-pour watering (10/10 capacity). Refill at the Well, farm Pond, or any procedural Lake/Pond.</li>
+              <li><strong>[6] Fence, [7] Animal Shed &amp; [8] Stone Paver:</strong> Hammer-tap to place crafted fences, breeding sheds, and <strong>Stone Pavers</strong> onto open ground anywhere on the map.</li>
             </ul>
           </article>
 
@@ -283,14 +396,17 @@
             <h3>3. Farming &amp; Dynamic Weather</h3>
             <ul>
               <li>Till soil, plant any of the <strong>12 vegetables</strong> (Turnip, Carrot, Potato, Tomato, Pumpkin, Corn, Cabbage, Radish, Eggplant, Bell Pepper, Onion, Lettuce), and keep them watered through 3 growth stages until harvest.</li>
-              <li>Weather shifts each day between <strong>Sunny</strong>, <strong>Breezy</strong>, <strong>Rainy</strong>, and <strong>Misty</strong>. On <strong>Rainy</strong> days, rain automatically waters all tilled farmland!</li>
+              <li>Weather shifts each day between <strong>Sunny</strong>, <strong>Breezy</strong>, <strong>Rainy</strong>, <strong>Misty</strong>, and <strong>Snowy</strong> (drifting pixel snowflakes &amp; crisp winter lighting). On <strong>Rainy</strong> days, rain automatically waters all tilled farmland!</li>
             </ul>
           </article>
 
           <article class="guide-section">
-            <h3>4. Animals &amp; Breeding Sheds</h3>
+            <h3>4. Animals, Friendliness, Riding &amp; Breeding Sheds</h3>
             <ul>
-              <li>Raise up to <strong>10 animal species</strong> (Chicken, Cow, Sheep, Pig, Goat, Duck, Rabbit, Horse, Donkey, Turkey), each with Female (&#9792;) and Male (&#9794;) roles (e.g., Hen/Rooster, Cow/Bull).</li>
+              <li>Raise up to <strong>10 animal species</strong> (Chicken, Cow, Sheep, Pig, Goat, Duck, Rabbit, Horse, Donkey, Turkey), each with a unique name, Female (&#9792;) / Male (&#9794;) role, and <strong>Friendliness (0&ndash;100)</strong>.</li>
+              <li><strong>Animal Info Popup:</strong> Walk near any farm or wild animal to view its live card showing Name, Species &amp; Gender, Adult/Baby status, Friendliness (or Wild Taming) bar, and Ride readiness.</li>
+              <li><strong>Building Friendliness &amp; Riding Large Animals:</strong> Pet farm animals with <strong>Hand [1]</strong> (<code>+15</code> Friendliness) or feed them with <strong>Seeds [4]</strong> (<code>+25</code> Friendliness). Once an adult <strong>Horse</strong>, <strong>Donkey</strong>, or <strong>Cow / Bull</strong> reaches <strong>100 Friendliness</strong>, press <code>F</code> (or tap <strong>RIDE</strong> on mobile) to mount and ride swiftly across hills &amp; biomes! Press <code>F</code> again to dismount.</li>
+              <li><strong>Wild Animals &amp; Taming:</strong> Wild animals marked with a <strong>WILD</strong> tag roam outer meadows, forests, lakeshores, and snowy tundra. Approach gently and press <code>E</code> with <strong>Hand [1]</strong> to calm them, or feed them with <strong>Seeds [4]</strong> for faster taming! Once tamed, they join your pasture with initial Friendliness and save to your account.</li>
               <li>Craft an <strong>Animal Shed</strong> (8 Wood) at the Farmhouse Workbench, place it in open pasture, and press <code>E</code> with Hand to assign a species. When you own both &#9792; + &#9794; of that species, the shed breeds baby animals that grow into adults!</li>
             </ul>
           </article>
@@ -300,22 +416,23 @@
             <ul>
               <li>Walk near the red Tractor parked by the farmhouse and press <code>E</code> (or <strong>ACT</strong>) to drive or exit.</li>
               <li><strong>Rear 2-Row Plow (<code>F</code> / <code>Space</code> / Click):</strong> Automatically cultivates 2 adjacent rows at once as you drive.</li>
-              <li><strong>Front Loader Bucket (<code>Q</code>):</strong> Sweeps and gathers obstacles ahead of you &mdash; <strong>Rocks</strong> give Stone, <strong>Bushes</strong> &amp; <strong>Trees/Stumps</strong> give Wood (+ bonus Seeds), and <strong>Wildflowers</strong> give random Seeds! Permanent buildings, fences, water, and animals stay safe.</li>
+              <li><strong>Front Loader Bucket (<code>Q</code>):</strong> When lowered, plows <strong>Snow</strong> &amp; <strong>Snowdrifts</strong> into cleared earth paths (with snow spray!) and scrapes grass/meadow/forest turf into dirt trails while gathering obstacles ahead &mdash; <strong>Rocks</strong> give Stone, <strong>Bushes</strong> &amp; <strong>Trees/Stumps</strong> give Wood (+ bonus Seeds), and <strong>Wildflowers</strong> give random Seeds! Permanent buildings, fences, sheds, stone pavers, water, and animals stay safe.</li>
             </ul>
           </article>
 
           <article class="guide-section">
-            <h3>6. Fishing &amp; Endless Procedural World</h3>
+            <h3>6. Fishing, Snow Biome &amp; Minimap</h3>
             <ul>
-              <li>Explore endlessly in any direction &mdash; new 16&times;16 chunks stream smoothly with meadows, forests, sandy coves, rocky highlands, dirt trails, and random <strong>Lakes &amp; Ponds</strong> full of swimming fish.</li>
-              <li>Walk to the shore of the farm Pond or any procedural Lake/Pond and press <code>E</code> with Hand to fish (+Fish &amp; XP), or refill your Watering Can. All tilled soil, crops, fences, sheds, and cleared obstacles persist when you return.</li>
+              <li>Explore endlessly in any direction &mdash; new 16&times;16 chunks stream smoothly with meadows, forests, sandy coves, rocky highlands, <strong>Snow / Tundra</strong> regions (snow tiles, frosted pines, icy rocks &amp; chilly pond edges), dirt trails, and random <strong>Lakes &amp; Ponds</strong> full of swimming fish.</li>
+              <li>Walk to the shore of the farm Pond or any procedural Lake/Pond and press <code>E</code> with Hand to cast your fishing rod, watch the bobber ripple, and reel in fish (+Fish &amp; XP), or refill your Watering Can.</li>
+              <li><strong>HUD Minimap &amp; Expanded World Map (<code>M</code>):</strong> Check the top-right minimap to view surrounding biomes, tilled farmland, your Tractor, Wild Animals, and your <strong>Base Farm</strong>. Click or tap the minimap (or press <code>M</code>) to open the <strong>Expanded World Map</strong> with zoom, Center on Player / Home toggles, color-coded Legend, and markers for <strong>Rocks (Stone)</strong>, <strong>Trees (Wood)</strong>, <strong>Bushes/Wildflowers (Seeds)</strong>, <strong>Lakes/Fish</strong>, <strong>Animal Sheds</strong>, <strong>Tractor</strong>, and <strong>Home Base</strong>.</li>
             </ul>
           </article>
 
           <article class="guide-section">
             <h3>7. House, Crafting, Merchant &amp; Leveling</h3>
             <ul>
-              <li>Enter the <strong>Farmhouse</strong> door (<code>E</code>) to use the <strong>Crafting Workbench</strong> (Fences &amp; Animal Sheds) or sleep in the <strong>Bed</strong> to advance to the next morning.</li>
+              <li>Enter the <strong>Farmhouse</strong> door (<code>E</code>) to use the <strong>Crafting Workbench</strong> (Fences: 2 Wood, <strong>Stone Pavers: 2 Stone</strong>, Animal Sheds: 8 Wood) or sleep in the <strong>Bed</strong> to advance to the next morning.</li>
               <li>Every morning, your animals, crops, sheds, and pond fish generate <strong>Daily Gold &amp; Farm XP</strong>. Raising your <strong>Farm Level</strong> unlocks higher-tier seeds, animals, and pond fish!</li>
               <li>The <strong>Traveling Merchant</strong> visits the crossroads on odd days (Day 1, 3, 5&hellip;) to buy/sell goods, and you can also sell harvested crops &amp; fish anytime at the <strong>Shipping Bin</strong> beside the farmhouse.</li>
             </ul>

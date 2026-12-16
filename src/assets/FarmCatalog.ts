@@ -25,6 +25,9 @@ export interface AnimalSpeciesDef {
   height: number;
   radius: number;
   speed: number;
+  rideable?: boolean;
+  rideSpeed?: number;
+  saddleHeight?: number;
   femaleNames: string[];
   maleNames: string[];
 }
@@ -139,6 +142,9 @@ export const ANIMAL_CATALOG: AnimalSpeciesDef[] = [
     height: 1.28,
     radius: 0.52,
     speed: 0.85,
+    rideable: true,
+    rideSpeed: 5.5,
+    saddleHeight: 0.78,
     femaleNames: ['Bessie', 'Buttercup', 'Mooana', 'Cream'],
     maleNames: ['Bruno', 'Ferdinand', 'Titan', 'Angus'],
   },
@@ -171,6 +177,9 @@ export const ANIMAL_CATALOG: AnimalSpeciesDef[] = [
     height: 1.28,
     radius: 0.48,
     speed: 1.0,
+    rideable: true,
+    rideSpeed: 6.2,
+    saddleHeight: 0.78,
     femaleNames: ['Jenny', 'Misty', 'Slate', 'Pebbles'],
     maleNames: ['Dusty', 'Jack', 'Jasper', 'Granite'],
   },
@@ -187,6 +196,9 @@ export const ANIMAL_CATALOG: AnimalSpeciesDef[] = [
     height: 1.48,
     radius: 0.55,
     speed: 1.35,
+    rideable: true,
+    rideSpeed: 7.4,
+    saddleHeight: 0.9,
     femaleNames: ['Bella', 'Starlight', 'Cinnamon', 'Autumn'],
     maleNames: ['Chestnut', 'Thunder', 'Comet', 'Duke'],
   },

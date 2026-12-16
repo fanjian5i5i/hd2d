@@ -69,11 +69,39 @@ export class Tractor {
     return this.yaw;
   }
 
-  setTransform(x: number, z: number, yaw: number): void {
-    this.group.position.set(x, 0, z);
+  setTransform(x: number, z: number, yaw: number, y = 0): void {
+    this.group.position.set(x, y, z);
     this.yaw = yaw;
     this.group.rotation.y = yaw;
+    this.bodyGroup.rotation.x = 0;
+    this.bodyGroup.rotation.z = 0;
     this.velocity.set(0, 0);
+  }
+
+  alignToTerrain(getHeight: (x: number, z: number) => number, delta: number): void {
+    const px = this.group.position.x;
+    const pz = this.group.position.z;
+    const groundY = getHeight(px, pz);
+    this.group.position.y = groundY;
+
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const rx = Math.cos(this.yaw);
+    const rz = -Math.sin(this.yaw);
+
+    const hFront = getHeight(px + fx * 0.72, pz + fz * 0.72);
+    const hRear = getHeight(px - fx * 0.72, pz - fz * 0.72);
+    const hRight = getHeight(px + rx * 0.62, pz + rz * 0.62);
+    const hLeft = getHeight(px - rx * 0.62, pz - rz * 0.62);
+
+    // Local +Z is forward: nose-up when hFront > hRear corresponds to negative rotation.x
+    const targetPitch = THREE.MathUtils.clamp(-Math.atan2(hFront - hRear, 1.44), -0.24, 0.24);
+    // Local +X is right: right-wheel-up when hRight > hLeft corresponds to positive rotation.z
+    const targetRoll = THREE.MathUtils.clamp(Math.atan2(hRight - hLeft, 1.24), -0.22, 0.22);
+
+    const blend = 1 - Math.exp(-10 * Math.max(0.001, delta));
+    this.bodyGroup.rotation.x = THREE.MathUtils.lerp(this.bodyGroup.rotation.x, targetPitch, blend);
+    this.bodyGroup.rotation.z = THREE.MathUtils.lerp(this.bodyGroup.rotation.z, targetRoll, blend);
   }
 
   getForwardXZ(): { x: number; z: number } {
@@ -109,6 +137,22 @@ export class Tractor {
     return target.add(this.group.position);
   }
 
+  getRearWheelWorldPositions(
+    leftOut: THREE.Vector3,
+    rightOut: THREE.Vector3,
+  ): void {
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const rx = Math.cos(this.yaw);
+    const rz = -Math.sin(this.yaw);
+    const px = this.group.position.x;
+    const pz = this.group.position.z;
+
+    // Matches rear big farm wheels at local (-0.62, *, -0.45) and (+0.62, *, -0.45)
+    leftOut.set(px - rx * 0.62 - fx * 0.45, 0, pz - rz * 0.62 - fz * 0.45);
+    rightOut.set(px + rx * 0.62 - fx * 0.45, 0, pz + rz * 0.62 - fz * 0.45);
+  }
+
   triggerScoopJolt(): void {
     this.scoopJoltTimer = 0.22;
   }
@@ -137,6 +181,34 @@ export class Tractor {
       // Driving East/West -> 2 side-by-side rows along Z
       const tileX = Math.floor(rearX) + 0.5;
       const topZ = Math.floor(rearZ - 0.5) + 0.5;
+      return [
+        { tileX, tileZ: topZ },
+        { tileX, tileZ: topZ + 1.0 },
+      ];
+    }
+  }
+
+  /**
+   * Returns 2 adjacent tile centers directly under the lowered Front Loader Bucket,
+   * perpendicular to the tractor's heading, for snow-plowing and turf clearing.
+   */
+  getBucketTiles(): [TileCoord, TileCoord] {
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+
+    const frontX = this.group.position.x + fx * 1.65;
+    const frontZ = this.group.position.z + fz * 1.65;
+
+    if (Math.abs(fz) >= Math.abs(fx)) {
+      const tileZ = Math.floor(frontZ) + 0.5;
+      const leftX = Math.floor(frontX - 0.5) + 0.5;
+      return [
+        { tileX: leftX, tileZ },
+        { tileX: leftX + 1.0, tileZ },
+      ];
+    } else {
+      const tileX = Math.floor(frontX) + 0.5;
+      const topZ = Math.floor(frontZ - 0.5) + 0.5;
       return [
         { tileX, tileZ: topZ },
         { tileX, tileZ: topZ + 1.0 },

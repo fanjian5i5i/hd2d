@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import {
+  ANIMAL_CATALOG,
   VEGETABLE_BY_ID,
   type AnimalSpeciesId,
+  type Gender,
   type VegetableId,
 } from '../assets/FarmCatalog';
 import type { PixelTextureKit } from '../assets/PixelTextures';
@@ -9,13 +11,59 @@ import { PixelSprite } from '../entities/PixelSprite';
 import type { CollisionSystem } from '../systems/CollisionSystem';
 import type { FeedbackEffects } from '../systems/FeedbackEffects';
 import type {
+  SavedClearedTile,
   SavedFarmlandTile,
   SavedFence,
+  SavedPaver,
   SavedShed,
 } from '../game/SaveState';
 import { createSeededRandom } from '../utils/random';
 
-type BaseTileType = 'grass' | 'grassFlowers' | 'forestMoss' | 'sand' | 'cobble' | 'dirt';
+type BaseTileType =
+  | 'grass'
+  | 'grassFlowers'
+  | 'forestMoss'
+  | 'sand'
+  | 'cobble'
+  | 'dirt'
+  | 'snow'
+  | 'frostShore';
+
+export type MinimapTerrainKind =
+  | 'water'
+  | 'snow'
+  | 'forest'
+  | 'sand'
+  | 'cobble'
+  | 'dirt'
+  | 'grass';
+
+export interface WildAnimalSpawnSpec {
+  id: string;
+  chunkKey: string;
+  speciesId: AnimalSpeciesId;
+  gender: Gender;
+  x: number;
+  z: number;
+  isSnow: boolean;
+}
+
+const SNOW_WILD_SPECIES: AnimalSpeciesId[] = [
+  'sheep',
+  'goat',
+  'cow',
+  'horse',
+  'rabbit',
+  'donkey',
+];
+
+const WATER_WILD_SPECIES: AnimalSpeciesId[] = [
+  'duck',
+  'rabbit',
+  'sheep',
+  'goat',
+  'pig',
+];
 
 interface SwayingProp {
   mesh: THREE.Object3D;
@@ -46,7 +94,7 @@ interface ChoppableTree {
   shakeTimer: number;
 }
 
-export type BucketPropKind = 'rock' | 'bush' | 'wildflower' | 'tree' | 'stump';
+export type BucketPropKind = 'rock' | 'bush' | 'wildflower' | 'tree' | 'stump' | 'snowdrift';
 
 export interface BucketHarvestHit {
   kind: BucketPropKind;
@@ -56,7 +104,7 @@ export interface BucketHarvestHit {
 
 interface GatherableProp {
   id: string;
-  kind: 'rock' | 'bush' | 'wildflower' | 'stump';
+  kind: 'rock' | 'bush' | 'wildflower' | 'stump' | 'snowdrift';
   x: number;
   z: number;
   radius: number;
@@ -71,6 +119,8 @@ interface ChunkLakeSpec {
   width: number;
   depth: number;
   isLake: boolean;
+  isSnow: boolean;
+  waterY: number;
 }
 
 interface WorldChunk {
@@ -83,6 +133,7 @@ interface WorldChunk {
   props: GatherableProp[];
   fish: PondFish[];
   lake: ChunkLakeSpec | null;
+  wildSpawns: WildAnimalSpawnSpec[];
   swayingProps: SwayingProp[];
   instancedMeshes: THREE.InstancedMesh[];
   disposableGeos: THREE.BufferGeometry[];
@@ -131,11 +182,15 @@ export class FarmWorld {
   private readonly farmland = new Map<string, FarmlandTile>();
   private readonly placedFences = new Set<string>();
   private readonly placedFenceGroups = new Map<string, THREE.Group>();
+  private readonly placedPavers = new Set<string>();
+  private readonly placedPaverMeshes = new Map<string, THREE.Mesh>();
+  private readonly clearedTerrain = new Map<string, { tileX: number; tileZ: number; mesh: THREE.Mesh }>();
   private readonly choppedTrees = new Set<string>();
   private readonly clearedProps = new Set<string>();
   private readonly extraPondFishColors: Array<'gold' | 'blue'> = [];
   private readonly chunksGroup = new THREE.Group();
   private readonly loadedChunks = new Map<string, WorldChunk>();
+  private readonly lakeSpecCache = new Map<string, ChunkLakeSpec | null>();
   private lastCenterChunkX = Number.NaN;
   private lastCenterChunkZ = Number.NaN;
 
@@ -150,6 +205,7 @@ export class FarmWorld {
   private readonly wetSoilMat: THREE.MeshStandardMaterial;
   private readonly woodMat: THREE.MeshStandardMaterial;
   private readonly tileOverlayGeo: THREE.PlaneGeometry;
+  private readonly paverSlabGeo: THREE.BoxGeometry;
 
   // Shared chunk geometries & materials (reused across all streaming chunks)
   private readonly chunkTileGeo: THREE.PlaneGeometry;
@@ -157,6 +213,10 @@ export class FarmWorld {
   private readonly barkMat: THREE.MeshStandardMaterial;
   private readonly foliageMat: THREE.MeshStandardMaterial;
   private readonly pineMat: THREE.MeshStandardMaterial;
+  private readonly snowPineMat: THREE.MeshStandardMaterial;
+  private readonly snowCapMat: THREE.MeshStandardMaterial;
+  private readonly iceRockMat: THREE.MeshStandardMaterial;
+  private readonly iceEdgeMat: THREE.MeshStandardMaterial;
   private readonly boulderMat: THREE.MeshStandardMaterial;
   private readonly trunkGeo: THREE.BoxGeometry;
   private readonly oakCanopyGeo1: THREE.BoxGeometry;
@@ -165,6 +225,8 @@ export class FarmWorld {
   private readonly pineTierGeo1: THREE.ConeGeometry;
   private readonly pineTierGeo2: THREE.ConeGeometry;
   private readonly pineTierGeo3: THREE.ConeGeometry;
+  private readonly snowCapGeo: THREE.ConeGeometry;
+  private readonly snowdriftGeo: THREE.DodecahedronGeometry;
   private readonly stumpGeo: THREE.CylinderGeometry;
   private readonly bushGeo: THREE.BoxGeometry;
   private readonly boulderGeo: THREE.DodecahedronGeometry;
@@ -199,6 +261,7 @@ export class FarmWorld {
     });
     this.tileOverlayGeo = new THREE.PlaneGeometry(0.98, 0.98);
     this.tileOverlayGeo.rotateX(-Math.PI / 2);
+    this.paverSlabGeo = new THREE.BoxGeometry(0.98, 0.04, 0.98);
 
     this.chunkTileGeo = new THREE.PlaneGeometry(1, 1);
     this.chunkTileGeo.rotateX(-Math.PI / 2);
@@ -210,11 +273,23 @@ export class FarmWorld {
       sand: new THREE.MeshStandardMaterial({ map: textures.sand, roughness: 0.92 }),
       cobble: new THREE.MeshStandardMaterial({ map: textures.cobble, roughness: 0.94 }),
       dirt: new THREE.MeshStandardMaterial({ map: textures.dirtPath, roughness: 0.94 }),
+      snow: new THREE.MeshStandardMaterial({ map: textures.snow, roughness: 0.88 }),
+      frostShore: new THREE.MeshStandardMaterial({ map: textures.frostShore, roughness: 0.78 }),
     };
 
     this.barkMat = new THREE.MeshStandardMaterial({ map: textures.bark, roughness: 0.95 });
     this.foliageMat = new THREE.MeshStandardMaterial({ map: textures.foliage, roughness: 0.9 });
     this.pineMat = new THREE.MeshStandardMaterial({ map: textures.forestMoss, roughness: 0.92 });
+    this.snowPineMat = new THREE.MeshStandardMaterial({ map: textures.snowPine, roughness: 0.86 });
+    this.snowCapMat = new THREE.MeshStandardMaterial({ color: 0xf0f8ff, roughness: 0.82 });
+    this.iceRockMat = new THREE.MeshStandardMaterial({ map: textures.iceRock, roughness: 0.72 });
+    this.iceEdgeMat = new THREE.MeshStandardMaterial({
+      color: 0xd8f0ff,
+      roughness: 0.28,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.82,
+    });
     this.boulderMat = new THREE.MeshStandardMaterial({ map: textures.stone, roughness: 0.95 });
 
     this.trunkGeo = new THREE.BoxGeometry(0.5, 1.75, 0.5);
@@ -224,6 +299,8 @@ export class FarmWorld {
     this.pineTierGeo1 = new THREE.ConeGeometry(1.35, 1.6, 6);
     this.pineTierGeo2 = new THREE.ConeGeometry(1.05, 1.45, 6);
     this.pineTierGeo3 = new THREE.ConeGeometry(0.7, 1.15, 6);
+    this.snowCapGeo = new THREE.ConeGeometry(0.68, 0.58, 6);
+    this.snowdriftGeo = new THREE.DodecahedronGeometry(0.85, 0);
     this.stumpGeo = new THREE.CylinderGeometry(0.28, 0.34, 0.28, 7);
     this.bushGeo = new THREE.BoxGeometry(0.95, 0.65, 0.95);
     this.boulderGeo = new THREE.DodecahedronGeometry(1.0, 0);
@@ -291,7 +368,9 @@ export class FarmWorld {
 
   canTillAt(tileX: number, tileZ: number): boolean {
     const key = this.tileKey(tileX, tileZ);
-    if (this.farmland.has(key) || this.placedFences.has(key)) return false;
+    if (this.farmland.has(key) || this.placedFences.has(key) || this.placedPavers.has(key)) {
+      return false;
+    }
     if (this.collision.isPointBlocked(tileX, tileZ, 0.35)) return false;
     if (this.isOnFarmhousePorch(tileX, tileZ)) return false;
     return true;
@@ -300,8 +379,8 @@ export class FarmWorld {
   tillTile(tileX: number, tileZ: number): boolean {
     if (!this.canTillAt(tileX, tileZ)) return false;
     const key = this.tileKey(tileX, tileZ);
-    const soilMesh = new THREE.Mesh(this.tileOverlayGeo, this.drySoilMat);
-    soilMesh.position.set(tileX, 0.012, tileZ);
+    const soilGeo = this.buildConformingTileGeometry(tileX, tileZ, 0.98, 0.015);
+    const soilMesh = new THREE.Mesh(soilGeo, this.drySoilMat);
     soilMesh.receiveShadow = true;
     this.group.add(soilMesh);
 
@@ -387,7 +466,8 @@ export class FarmWorld {
 
     // Leave a low cozy tree stump inside the chunk group (clearable by tractor bucket!)
     const stump = new THREE.Mesh(this.stumpGeo, this.barkMat);
-    stump.position.set(tree.x, 0.14, tree.z);
+    const stumpGroundY = this.getTerrainHeightAt(tree.x, tree.z);
+    stump.position.set(tree.x, stumpGroundY + 0.14, tree.z);
     stump.castShadow = true;
     stump.receiveShadow = true;
     const chunk = this.loadedChunks.get(tree.chunkKey);
@@ -469,22 +549,114 @@ export class FarmWorld {
     return true;
   }
 
+  canPlacePaverAt(tileX: number, tileZ: number): boolean {
+    const key = this.tileKey(tileX, tileZ);
+    if (this.placedPavers.has(key)) return false;
+    if (this.farmland.has(key)) return false;
+    if (this.isOnFarmhousePorch(tileX, tileZ)) return false;
+    if (tileX >= 4.4 && tileX <= 10.6 && tileZ >= 2.9 && tileZ <= 8.1) return false;
+    if (this.collision.isPointBlocked(tileX, tileZ, 0.32)) return false;
+    return true;
+  }
+
+  placePaverAt(tileX: number, tileZ: number): boolean {
+    if (!this.canPlacePaverAt(tileX, tileZ)) return false;
+    const key = this.tileKey(tileX, tileZ);
+    this.placedPavers.add(key);
+
+    const mesh = new THREE.Mesh(this.paverSlabGeo, this.tileMaterials.cobble);
+    const y = this.getTerrainHeightAt(tileX, tileZ);
+    mesh.position.set(tileX, y + 0.025, tileZ);
+    this.alignObjectToSlope(mesh, tileX, tileZ, 0);
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+    this.placedPaverMeshes.set(key, mesh);
+    return true;
+  }
+
+  getPlacedPaversForMinimap(): Array<{ x: number; z: number }> {
+    const out: Array<{ x: number; z: number }> = [];
+    for (const key of this.placedPavers) {
+      const [sx, sz] = key.split(',');
+      out.push({ x: Number(sx), z: Number(sz) });
+    }
+    return out;
+  }
+
+  getSurfaceKindAt(
+    wx: number,
+    wz: number,
+  ): 'water' | 'paver' | 'farmland' | 'snow' | 'sand' | 'dirt' | 'grass' {
+    const tileX = Math.floor(wx) + 0.5;
+    const tileZ = Math.floor(wz) + 0.5;
+    const key = this.tileKey(tileX, tileZ);
+
+    if (this.placedPavers.has(key)) return 'paver';
+    if (this.farmland.has(key)) return 'farmland';
+    if (this.clearedTerrain.has(key)) return 'dirt';
+
+    const terrain = this.sampleMinimapTerrain(wx, wz);
+    if (terrain === 'water') return 'water';
+    if (terrain === 'cobble') return 'paver';
+    if (terrain === 'snow') return 'snow';
+    if (terrain === 'sand') return 'sand';
+    if (terrain === 'dirt') return 'dirt';
+    return 'grass';
+  }
+
+  canClearTerrainAt(tileX: number, tileZ: number): 'snow' | 'turf' | null {
+    const key = this.tileKey(tileX, tileZ);
+    if (
+      this.clearedTerrain.has(key) ||
+      this.placedPavers.has(key) ||
+      this.placedFences.has(key) ||
+      this.farmland.has(key)
+    ) {
+      return null;
+    }
+    if (this.isOnFarmhousePorch(tileX, tileZ)) return null;
+    if (this.collision.isPointBlocked(tileX, tileZ, 0.35)) return null;
+
+    const surface = this.sampleMinimapTerrain(tileX, tileZ);
+    if (surface === 'snow') return 'snow';
+    if (surface === 'grass' || surface === 'forest') return 'turf';
+    return null;
+  }
+
+  clearTerrainWithBucket(
+    tileX: number,
+    tileZ: number,
+  ): { cleared: boolean; kind: 'snow' | 'turf' | null; y: number } {
+    const kind = this.canClearTerrainAt(tileX, tileZ);
+    if (!kind) {
+      return { cleared: false, kind: null, y: 0 };
+    }
+    const key = this.tileKey(tileX, tileZ);
+    const geo = this.buildConformingTileGeometry(tileX, tileZ, 1.0, 0.011);
+    const mesh = new THREE.Mesh(geo, this.tileMaterials.dirt);
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+    this.clearedTerrain.set(key, { tileX, tileZ, mesh });
+    return { cleared: true, kind, y: this.getTerrainHeightAt(tileX, tileZ) };
+  }
+
   placeFenceAt(tileX: number, tileZ: number, playerPos: THREE.Vector3): boolean {
     if (!this.canPlaceFenceAt(tileX, tileZ, playerPos)) return false;
     const key = this.tileKey(tileX, tileZ);
     this.placedFences.add(key);
 
     const fence = new THREE.Group();
-    fence.position.set(tileX, 0, tileZ);
+    const groundY = this.getTerrainHeightAt(tileX, tileZ);
+    fence.position.set(tileX, groundY, tileZ);
 
-    const postGeo = new THREE.BoxGeometry(0.18, 0.88, 0.18);
+    const postGeo = new THREE.BoxGeometry(0.18, 1.04, 0.18);
     const postL = new THREE.Mesh(postGeo, this.woodMat);
-    postL.position.set(-0.38, 0.44, 0);
+    postL.position.set(-0.38, 0.36, 0);
     postL.castShadow = true;
     postL.receiveShadow = true;
 
     const postR = new THREE.Mesh(postGeo, this.woodMat);
-    postR.position.set(0.38, 0.44, 0);
+    postR.position.set(0.38, 0.36, 0);
     postR.castShadow = true;
     postR.receiveShadow = true;
 
@@ -519,7 +691,8 @@ export class FarmWorld {
     if (!this.canPlaceShedAt(tileX, tileZ, playerPos)) return null;
     const id = `shed_${this.sheds.length + 1}`;
     const shedGroup = new THREE.Group();
-    shedGroup.position.set(tileX, 0, tileZ);
+    const shedGroundY = this.getTerrainHeightAt(tileX, tileZ);
+    shedGroup.position.set(tileX, shedGroundY, tileZ);
 
     const roofMat = new THREE.MeshStandardMaterial({
       map: this.textures.roofShingle,
@@ -527,9 +700,9 @@ export class FarmWorld {
     });
     const hayMat = new THREE.MeshStandardMaterial({ color: 0xdfb85c, roughness: 0.96 });
 
-    // Wooden shed floor & hay bedding
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 2.0), this.woodMat);
-    floor.position.y = 0.07;
+    // Wooden shed floor & foundation skirt so sheds sit solidly on gentle slopes
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.48, 2.0), this.woodMat);
+    floor.position.y = -0.1;
     floor.receiveShadow = true;
     const hay = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.12, 1.5), hayMat);
     hay.position.set(0, 0.16, -0.1);
@@ -675,6 +848,8 @@ export class FarmWorld {
     worldSeed: number;
     farmland: SavedFarmlandTile[];
     placedFences: SavedFence[];
+    placedPavers: SavedPaver[];
+    clearedTerrainTiles: SavedClearedTile[];
     sheds: SavedShed[];
     choppedTrees: string[];
     clearedProps: string[];
@@ -698,6 +873,17 @@ export class FarmWorld {
       placedFences.push({ tileX: Number(sx), tileZ: Number(sz) });
     }
 
+    const placedPavers: SavedPaver[] = [];
+    for (const key of this.placedPavers) {
+      const [sx, sz] = key.split(',');
+      placedPavers.push({ tileX: Number(sx), tileZ: Number(sz) });
+    }
+
+    const clearedTerrainTiles: SavedClearedTile[] = [];
+    for (const entry of this.clearedTerrain.values()) {
+      clearedTerrainTiles.push({ tileX: entry.tileX, tileZ: entry.tileZ });
+    }
+
     const sheds: SavedShed[] = this.sheds.map((s) => ({
       x: s.x,
       z: s.z,
@@ -709,6 +895,8 @@ export class FarmWorld {
       worldSeed: this.worldSeed,
       farmland,
       placedFences,
+      placedPavers,
+      clearedTerrainTiles,
       sheds,
       choppedTrees: Array.from(this.choppedTrees),
       clearedProps: Array.from(this.clearedProps),
@@ -720,6 +908,9 @@ export class FarmWorld {
     // Clear farmland & crop sprites
     for (const plot of this.farmland.values()) {
       this.group.remove(plot.soilMesh);
+      if (plot.soilMesh.geometry !== this.tileOverlayGeo) {
+        plot.soilMesh.geometry.dispose();
+      }
       if (plot.cropSprite) {
         this.group.remove(plot.cropSprite.mesh);
         plot.cropSprite.mesh.geometry.dispose();
@@ -727,6 +918,20 @@ export class FarmWorld {
       }
     }
     this.farmland.clear();
+
+    // Clear player-placed pavers
+    for (const mesh of this.placedPaverMeshes.values()) {
+      this.group.remove(mesh);
+    }
+    this.placedPaverMeshes.clear();
+    this.placedPavers.clear();
+
+    // Clear bucket-plowed / cleared terrain tiles
+    for (const entry of this.clearedTerrain.values()) {
+      this.group.remove(entry.mesh);
+      entry.mesh.geometry.dispose();
+    }
+    this.clearedTerrain.clear();
 
     // Clear player-placed fences
     for (const [key, group] of this.placedFenceGroups) {
@@ -761,6 +966,7 @@ export class FarmWorld {
       this.unloadChunk(chunk);
     }
     this.loadedChunks.clear();
+    this.lakeSpecCache.clear();
     this.lastCenterChunkX = Number.NaN;
     this.lastCenterChunkZ = Number.NaN;
 
@@ -780,6 +986,8 @@ export class FarmWorld {
       worldSeed: number;
       farmland: SavedFarmlandTile[];
       placedFences: SavedFence[];
+      placedPavers?: SavedPaver[];
+      clearedTerrainTiles?: SavedClearedTile[];
       sheds: SavedShed[];
       choppedTrees: string[];
       clearedProps: string[];
@@ -800,11 +1008,11 @@ export class FarmWorld {
     // Restore farmland & crops directly
     for (const f of state.farmland) {
       const key = this.tileKey(f.tileX, f.tileZ);
+      const soilGeo = this.buildConformingTileGeometry(f.tileX, f.tileZ, 0.98, 0.015);
       const soilMesh = new THREE.Mesh(
-        this.tileOverlayGeo,
+        soilGeo,
         f.watered ? this.wetSoilMat : this.drySoilMat,
       );
-      soilMesh.position.set(f.tileX, 0.012, f.tileZ);
       soilMesh.receiveShadow = true;
       this.group.add(soilMesh);
 
@@ -831,6 +1039,22 @@ export class FarmWorld {
       this.placeFenceAt(fence.tileX, fence.tileZ, dummyPlayer);
     }
 
+    // Restore player-placed stone pavers
+    for (const paver of state.placedPavers ?? []) {
+      this.placePaverAt(paver.tileX, paver.tileZ);
+    }
+
+    // Restore bucket-plowed snow & cleared earth tiles
+    for (const cleared of state.clearedTerrainTiles ?? []) {
+      const key = this.tileKey(cleared.tileX, cleared.tileZ);
+      if (this.clearedTerrain.has(key)) continue;
+      const geo = this.buildConformingTileGeometry(cleared.tileX, cleared.tileZ, 1.0, 0.011);
+      const mesh = new THREE.Mesh(geo, this.tileMaterials.dirt);
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+      this.clearedTerrain.set(key, { tileX: cleared.tileX, tileZ: cleared.tileZ, mesh });
+    }
+
     // Restore player-built sheds
     for (const s of state.sheds) {
       const placed = this.placeShedAt(s.x, s.z, dummyPlayer, s.speciesId);
@@ -849,12 +1073,14 @@ export class FarmWorld {
     return Math.hypot(pos.x - this.farmhouseDoorPos.x, pos.z - this.farmhouseDoorPos.z) < 1.55;
   }
 
-  findNearestWaterBody(pos: THREE.Vector3): { x: number; z: number; isLake: boolean } | null {
+  findNearestWaterBody(
+    pos: THREE.Vector3,
+  ): { x: number; z: number; waterY: number; isLake: boolean } | null {
     // Starter homestead pond
     const dx0 = Math.abs(pos.x - this.pondCenter.x);
     const dz0 = Math.abs(pos.z - this.pondCenter.z);
     if (dx0 < 4.3 && dz0 < 3.7) {
-      return { x: this.pondCenter.x, z: this.pondCenter.z, isLake: false };
+      return { x: this.pondCenter.x, z: this.pondCenter.z, waterY: 0, isLake: false };
     }
 
     // Any loaded procedural lake or pond
@@ -864,7 +1090,7 @@ export class FarmWorld {
       const dx = Math.abs(pos.x - lake.cx);
       const dz = Math.abs(pos.z - lake.cz);
       if (dx < lake.width * 0.5 + 1.55 && dz < lake.depth * 0.5 + 1.55) {
-        return { x: lake.cx, z: lake.cz, isLake: lake.isLake };
+        return { x: lake.cx, z: lake.cz, waterY: lake.waterY, isLake: lake.isLake };
       }
     }
     return null;
@@ -939,7 +1165,8 @@ export class FarmWorld {
       for (const tree of chunk.trees) {
         if (tree.shakeTimer > 0) {
           tree.shakeTimer = Math.max(0, tree.shakeTimer - delta);
-          tree.canopyGroup.rotation.z = Math.sin(tree.shakeTimer * 48) * 0.14;
+          const decay = tree.shakeTimer / 0.28;
+          tree.canopyGroup.rotation.z = Math.sin(tree.shakeTimer * 52) * 0.19 * decay;
         } else {
           tree.canopyGroup.rotation.z = 0;
         }
@@ -1073,7 +1300,8 @@ export class FarmWorld {
       width: 0.82,
       height,
     });
-    sprite.mesh.position.set(plot.tileX, 0.01, plot.tileZ);
+    const groundY = this.getTerrainHeightAt(plot.tileX, plot.tileZ);
+    sprite.mesh.position.set(plot.tileX, groundY + 0.015, plot.tileZ);
     this.group.add(sprite.mesh);
     plot.cropSprite = sprite;
     this.swayingProps.push({
@@ -1137,6 +1365,121 @@ export class FarmWorld {
     return (b1 + b2) / 1.6;
   }
 
+  private snowNoise(x: number, z: number): number {
+    const s = this.worldSeed * 0.0037;
+    const w1 = Math.cos(x * 0.028 + s * 1.1) * Math.sin(z * 0.031 - s * 0.6);
+    const w2 = Math.sin((x * 0.022 + z * 0.025) - s * 0.8) * 0.55;
+    // Slight northern tundra bias so heading north or far out reliably finds snow
+    const northBias = z < -28 ? 0.24 : 0;
+    return (w1 + w2) / 1.55 + northBias;
+  }
+
+  isSnowBiomeAt(wx: number, wz: number): boolean {
+    const dist = Math.hypot(wx, wz);
+    if (dist < 26) return false;
+    return this.snowNoise(wx, wz) > 0.26;
+  }
+
+  getLoadedWildSpawns(): WildAnimalSpawnSpec[] {
+    const out: WildAnimalSpawnSpec[] = [];
+    for (const chunk of this.loadedChunks.values()) {
+      for (const spawn of chunk.wildSpawns) {
+        out.push(spawn);
+      }
+    }
+    return out;
+  }
+
+  getFarmlandTilesForMinimap(): Array<{ x: number; z: number; hasCrop: boolean }> {
+    const out: Array<{ x: number; z: number; hasCrop: boolean }> = [];
+    for (const plot of this.farmland.values()) {
+      out.push({ x: plot.tileX, z: plot.tileZ, hasCrop: plot.cropId !== null });
+    }
+    return out;
+  }
+
+  getMapResources(): {
+    rocks: Array<{ x: number; z: number }>;
+    trees: Array<{ x: number; z: number }>;
+    flora: Array<{ x: number; z: number }>;
+    lakes: Array<{ x: number; z: number; radius: number }>;
+    sheds: Array<{ x: number; z: number }>;
+  } {
+    const rocks: Array<{ x: number; z: number }> = [];
+    const trees: Array<{ x: number; z: number }> = [];
+    const flora: Array<{ x: number; z: number }> = [];
+    const lakes: Array<{ x: number; z: number; radius: number }> = [
+      { x: this.pondCenter.x, z: this.pondCenter.z, radius: 3.0 },
+    ];
+
+    for (const chunk of this.loadedChunks.values()) {
+      for (const tree of chunk.trees) {
+        if (!this.choppedTrees.has(tree.id)) {
+          trees.push({ x: tree.x, z: tree.z });
+        }
+      }
+      if (chunk.lake) {
+        lakes.push({
+          x: chunk.lake.cx,
+          z: chunk.lake.cz,
+          radius: Math.max(chunk.lake.width, chunk.lake.depth) * 0.5,
+        });
+      }
+      for (const prop of chunk.props) {
+        if (prop.cleared) continue;
+        if (prop.kind === 'rock') {
+          rocks.push({ x: prop.x, z: prop.z });
+        } else if (prop.kind === 'bush' || prop.kind === 'wildflower') {
+          flora.push({ x: prop.x, z: prop.z });
+        }
+      }
+    }
+
+    const sheds = this.sheds.map((s) => ({ x: s.x, z: s.z }));
+    return { rocks, trees, flora, lakes, sheds };
+  }
+
+  sampleMinimapTerrain(wx: number, wz: number): MinimapTerrainKind {
+    // Starter pond
+    if (wx >= 4.5 && wx <= 10.5 && wz >= 3.0 && wz <= 8.0) {
+      return 'water';
+    }
+    // Check deterministic chunk lakes (works for both loaded & distant expanded-map chunks)
+    const cx = Math.floor(wx / CHUNK_SIZE);
+    const cz = Math.floor(wz / CHUNK_SIZE);
+    const lake = this.getChunkLakeSpec(cx, cz);
+    if (lake) {
+      if (Math.abs(wx - lake.cx) < lake.width * 0.5 && Math.abs(wz - lake.cz) < lake.depth * 0.5) {
+        return 'water';
+      }
+      if (
+        Math.abs(wx - lake.cx) < lake.width * 0.5 + 1.5 &&
+        Math.abs(wz - lake.cz) < lake.depth * 0.5 + 1.5
+      ) {
+        return lake.isSnow ? 'snow' : 'sand';
+      }
+    }
+    if (this.isOnDirtRoad(wx, wz)) return 'dirt';
+    const tileKey = this.tileKey(Math.floor(wx) + 0.5, Math.floor(wz) + 0.5);
+    if (this.clearedTerrain.has(tileKey)) return 'dirt';
+    if (this.isSnowBiomeAt(wx, wz)) return 'snow';
+
+    const n = this.terrainNoise(wx, wz);
+    const b = this.biomeNoise(wx, wz);
+    const distFromPond = Math.hypot(wx - this.pondCenter.x, wz - this.pondCenter.z);
+    if (distFromPond < 5.6 || (b > 0.46 && n > 0.08)) return 'sand';
+
+    const inHomestead = Math.abs(wx) <= 24 && wz >= -24 && wz <= 20;
+    if (inHomestead && ((wz < -18.5 && n > -0.1) || (wx > 14 && wz < -7 && n > 0.05))) {
+      return 'cobble';
+    }
+    const isOuterGrove = !inHomestead || Math.abs(wx) > 13.5 || wz > 11.5 || wz < -18.0;
+    if (isOuterGrove && ((inHomestead && n < 0.25) || (!inHomestead && b < 0.12 && n < 0.18))) {
+      return 'forest';
+    }
+    return 'grass';
+  }
+
   private trailNoise(x: number, z: number): number {
     const s = this.worldSeed * 0.0011;
     return Math.sin(x * 0.055 + Math.cos(z * 0.045 + s) * 2.2) +
@@ -1163,6 +1506,10 @@ export class FarmWorld {
   private classifyTile(wx: number, wz: number, rand: () => number): BaseTileType {
     if (this.isOnDirtRoad(wx, wz)) return 'dirt';
 
+    if (this.isSnowBiomeAt(wx, wz)) {
+      return 'snow';
+    }
+
     const n = this.terrainNoise(wx, wz);
     const b = this.biomeNoise(wx, wz);
     const distFromPond = Math.hypot(wx - this.pondCenter.x, wz - this.pondCenter.z);
@@ -1174,10 +1521,7 @@ export class FarmWorld {
 
     // Rocky cobblestone highlands (north ridge, windmill hill, and distant mountain biomes)
     const inHomestead = Math.abs(wx) <= 24 && wz >= -24 && wz <= 20;
-    if (
-      (inHomestead && ((wz < -18.5 && n > -0.1) || (wx > 14 && wz < -7 && n > 0.05))) ||
-      (!inHomestead && b < -0.44 && n > -0.12)
-    ) {
+    if (inHomestead && ((wz < -18.5 && n > -0.1) || (wx > 14 && wz < -7 && n > 0.05))) {
       return 'cobble';
     }
 
@@ -1193,12 +1537,225 @@ export class FarmWorld {
     return 'grass';
   }
 
-  private getChunkLakeSpec(cx: number, cz: number, rand: () => number): ChunkLakeSpec | null {
+  private smoothstep(edge0: number, edge1: number, x: number): number {
+    const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(0.0001, edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  }
+
+  private rawTerrainHeightNoLake(wx: number, wz: number): number {
+    // Keep central base farm homestead flat (y = 0) with a smooth 10-tile blend out
+    const hx = Math.max(0, Math.abs(wx) - 18.5);
+    const hz = wz < -18.5 ? -18.5 - wz : wz > 14.5 ? wz - 14.5 : 0;
+    const distFromHomestead = Math.hypot(hx, hz);
+    const homesteadMask = this.smoothstep(0, 11, distFromHomestead);
+    if (homesteadMask <= 0.0001) return 0;
+
+    const s = this.worldSeed * 0.0019;
+    const h1 =
+      Math.sin(wx * 0.04 + s) * Math.cos(wz * 0.037 - s * 0.65) +
+      0.55 * Math.sin((wx - wz) * 0.027 + s * 1.15);
+    const h2 = Math.cos(wx * 0.088 - s * 0.4) * Math.sin(wz * 0.082 + s * 0.75) * 0.35;
+
+    let raw = Math.max(0, h1 * 0.78 + h2 * 0.32 + 0.72);
+
+    // Slightly higher gentle ridges in Snow / Tundra and deep woodland groves
+    const snowFactor = this.smoothstep(0.18, 0.55, this.snowNoise(wx, wz));
+    const forestFactor = this.smoothstep(0.15, -0.35, this.biomeNoise(wx, wz));
+    raw += snowFactor * 0.72 + forestFactor * 0.32;
+
+    // Blend 72% smooth rolling + 28% soft HD-2D terracing (keeps slopes comfortably driveable)
+    const step = 0.65;
+    const q = raw / step;
+    const terraced = (Math.floor(q) + this.smoothstep(0.2, 0.8, q - Math.floor(q))) * step;
+    const blended = raw * 0.72 + terraced * 0.28;
+
+    return Math.min(2.85, blended) * homesteadMask;
+  }
+
+  getTerrainHeightAt(wx: number, wz: number): number {
+    let h = this.rawTerrainHeightNoLake(wx, wz);
+
+    // Flatten terrain smoothly around any procedural lake/pond in this or neighboring chunk
+    const cx0 = Math.floor(wx / CHUNK_SIZE);
+    const cz0 = Math.floor(wz / CHUNK_SIZE);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const lake = this.getChunkLakeSpec(cx0 + dx, cz0 + dz);
+        if (!lake) continue;
+        const ox = Math.max(0, Math.abs(wx - lake.cx) - (lake.width * 0.5 + 1.4));
+        const oz = Math.max(0, Math.abs(wz - lake.cz) - (lake.depth * 0.5 + 1.4));
+        const distOut = Math.hypot(ox, oz);
+        if (distOut < 3.6) {
+          const blend = this.smoothstep(0, 3.6, distOut);
+          h = lake.waterY + (h - lake.waterY) * blend;
+        }
+      }
+    }
+    return h;
+  }
+
+  getTerrainNormalAt(wx: number, wz: number, target = new THREE.Vector3()): THREE.Vector3 {
+    const eps = 0.45;
+    const hL = this.getTerrainHeightAt(wx - eps, wz);
+    const hR = this.getTerrainHeightAt(wx + eps, wz);
+    const hD = this.getTerrainHeightAt(wx, wz - eps);
+    const hU = this.getTerrainHeightAt(wx, wz + eps);
+    return target.set(hL - hR, 2 * eps, hD - hU).normalize();
+  }
+
+  alignObjectToSlope(obj: THREE.Object3D, wx: number, wz: number, yaw = 0): void {
+    const normal = this.getTerrainNormalAt(wx, wz);
+    const qSlope = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
+    const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    obj.quaternion.copy(qSlope).multiply(qYaw);
+  }
+
+  private buildConformingTileGeometry(
+    tileX: number,
+    tileZ: number,
+    size: number,
+    yLift: number,
+  ): THREE.BufferGeometry {
+    const h = size * 0.5;
+    const x0 = tileX - h;
+    const x1 = tileX + h;
+    const z0 = tileZ - h;
+    const z1 = tileZ + h;
+
+    const y00 = this.getTerrainHeightAt(x0, z0) + yLift;
+    const y10 = this.getTerrainHeightAt(x1, z0) + yLift;
+    const y01 = this.getTerrainHeightAt(x0, z1) + yLift;
+    const y11 = this.getTerrainHeightAt(x1, z1) + yLift;
+
+    const n00 = this.getTerrainNormalAt(x0, z0);
+    const n10 = this.getTerrainNormalAt(x1, z0);
+    const n01 = this.getTerrainNormalAt(x0, z1);
+    const n11 = this.getTerrainNormalAt(x1, z1);
+
+    const positions = new Float32Array([
+      x0, y00, z0,
+      x0, y01, z1,
+      x1, y11, z1,
+      x0, y00, z0,
+      x1, y11, z1,
+      x1, y10, z0,
+    ]);
+    const normals = new Float32Array([
+      n00.x, n00.y, n00.z,
+      n01.x, n01.y, n01.z,
+      n11.x, n11.y, n11.z,
+      n00.x, n00.y, n00.z,
+      n11.x, n11.y, n11.z,
+      n10.x, n10.y, n10.z,
+    ]);
+    const uvs = new Float32Array([
+      0, 1,
+      0, 0,
+      1, 0,
+      0, 1,
+      1, 0,
+      1, 1,
+    ]);
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    return geo;
+  }
+
+  private buildElevatedChunkTileGeometry(coords: Array<[number, number]>): THREE.BufferGeometry {
+    const count = coords.length;
+    const positions = new Float32Array(count * 6 * 3);
+    const normals = new Float32Array(count * 6 * 3);
+    const uvs = new Float32Array(count * 6 * 2);
+    const n00 = new THREE.Vector3();
+    const n10 = new THREE.Vector3();
+    const n01 = new THREE.Vector3();
+    const n11 = new THREE.Vector3();
+
+    let pIdx = 0;
+    let uIdx = 0;
+
+    for (let i = 0; i < count; i++) {
+      const wx = coords[i][0];
+      const wz = coords[i][1];
+      const x0 = wx - 0.5;
+      const x1 = wx + 0.5;
+      const z0 = wz - 0.5;
+      const z1 = wz + 0.5;
+
+      const y00 = this.getTerrainHeightAt(x0, z0);
+      const y10 = this.getTerrainHeightAt(x1, z0);
+      const y01 = this.getTerrainHeightAt(x0, z1);
+      const y11 = this.getTerrainHeightAt(x1, z1);
+
+      this.getTerrainNormalAt(x0, z0, n00);
+      this.getTerrainNormalAt(x1, z0, n10);
+      this.getTerrainNormalAt(x0, z1, n01);
+      this.getTerrainNormalAt(x1, z1, n11);
+
+      // Triangle 1: (x0,z0) -> (x0,z1) -> (x1,z1)
+      positions[pIdx] = x0; positions[pIdx + 1] = y00; positions[pIdx + 2] = z0;
+      normals[pIdx] = n00.x; normals[pIdx + 1] = n00.y; normals[pIdx + 2] = n00.z;
+      pIdx += 3;
+
+      positions[pIdx] = x0; positions[pIdx + 1] = y01; positions[pIdx + 2] = z1;
+      normals[pIdx] = n01.x; normals[pIdx + 1] = n01.y; normals[pIdx + 2] = n01.z;
+      pIdx += 3;
+
+      positions[pIdx] = x1; positions[pIdx + 1] = y11; positions[pIdx + 2] = z1;
+      normals[pIdx] = n11.x; normals[pIdx + 1] = n11.y; normals[pIdx + 2] = n11.z;
+      pIdx += 3;
+
+      // Triangle 2: (x0,z0) -> (x1,z1) -> (x1,z0)
+      positions[pIdx] = x0; positions[pIdx + 1] = y00; positions[pIdx + 2] = z0;
+      normals[pIdx] = n00.x; normals[pIdx + 1] = n00.y; normals[pIdx + 2] = n00.z;
+      pIdx += 3;
+
+      positions[pIdx] = x1; positions[pIdx + 1] = y11; positions[pIdx + 2] = z1;
+      normals[pIdx] = n11.x; normals[pIdx + 1] = n11.y; normals[pIdx + 2] = n11.z;
+      pIdx += 3;
+
+      positions[pIdx] = x1; positions[pIdx + 1] = y10; positions[pIdx + 2] = z0;
+      normals[pIdx] = n10.x; normals[pIdx + 1] = n10.y; normals[pIdx + 2] = n10.z;
+      pIdx += 3;
+
+      uvs[uIdx] = 0; uvs[uIdx + 1] = 1;
+      uvs[uIdx + 2] = 0; uvs[uIdx + 3] = 0;
+      uvs[uIdx + 4] = 1; uvs[uIdx + 5] = 0;
+      uvs[uIdx + 6] = 0; uvs[uIdx + 7] = 1;
+      uvs[uIdx + 8] = 1; uvs[uIdx + 9] = 0;
+      uvs[uIdx + 10] = 1; uvs[uIdx + 11] = 1;
+      uIdx += 12;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    return geo;
+  }
+
+  private getChunkLakeSpec(cx: number, cz: number): ChunkLakeSpec | null {
+    const key = `${cx},${cz}`;
+    if (this.lakeSpecCache.has(key)) {
+      return this.lakeSpecCache.get(key) ?? null;
+    }
+
     // Keep starter homestead clear (central chunks near 0,0 already have the starter pond & buildings)
-    if (Math.abs(cx) <= 1 && Math.abs(cz) <= 1) return null;
+    if (Math.abs(cx) <= 1 && Math.abs(cz) <= 1) {
+      this.lakeSpecCache.set(key, null);
+      return null;
+    }
+
+    const rand = createSeededRandom((this.chunkSeed(cx, cz) ^ 0x51a7e1) >>> 0);
 
     // ~28% of outer chunks contain a natural pond or lake
-    if (rand() > 0.28) return null;
+    if (rand() > 0.28) {
+      this.lakeSpecCache.set(key, null);
+      return null;
+    }
 
     const isLake = rand() > 0.45;
     const width = isLake ? 8 + Math.floor(rand() * 3) : 5 + Math.floor(rand() * 3);
@@ -1211,10 +1768,15 @@ export class FarmWorld {
 
     // Keep clear of the endless cardinal dirt roads (x ≈ 0.5, z ≈ 0.5)
     if (Math.abs(lcx) < width * 0.5 + 3.2 || Math.abs(lcz) < depth * 0.5 + 3.2) {
+      this.lakeSpecCache.set(key, null);
       return null;
     }
 
-    return { cx: lcx, cz: lcz, width, depth, isLake };
+    const isSnow = this.isSnowBiomeAt(lcx, lcz);
+    const waterY = Math.round(this.rawTerrainHeightNoLake(lcx, lcz) * 0.55 * 4) / 4;
+    const spec: ChunkLakeSpec = { cx: lcx, cz: lcz, width, depth, isLake, isSnow, waterY };
+    this.lakeSpecCache.set(key, spec);
+    return spec;
   }
 
   private buildChunkLake(
@@ -1227,29 +1789,48 @@ export class FarmWorld {
     disposableGeos: THREE.BufferGeometry[],
     disposableSprites: PixelSprite[],
   ): void {
-    const { cx, cz, width, depth, isLake } = lake;
+    const { cx, cz, width, depth, isLake, isSnow, waterY } = lake;
 
     const bedGeo = new THREE.PlaneGeometry(width, depth);
     const bed = new THREE.Mesh(bedGeo, this.lakeBedMat);
     bed.rotation.x = -Math.PI / 2;
-    bed.position.set(cx, -0.34, cz);
+    bed.position.set(cx, waterY - 0.34, cz);
     chunkGroup.add(bed);
     disposableGeos.push(bedGeo);
 
     const waterGeo = new THREE.PlaneGeometry(width, depth);
     const waterMesh = new THREE.Mesh(waterGeo, this.lakeWaterMat);
     waterMesh.rotation.x = -Math.PI / 2;
-    waterMesh.position.set(cx, -0.04, cz);
+    waterMesh.position.set(cx, waterY - 0.04, cz);
     waterMesh.receiveShadow = true;
     chunkGroup.add(waterMesh);
     disposableGeos.push(waterGeo);
+
+    // Chilly frosted ice shelves around snowy tundra lakes/ponds (leaving center open for fishing!)
+    if (isSnow) {
+      const shelfNS = new THREE.BoxGeometry(width + 0.12, 0.08, 0.72);
+      const shelfEW = new THREE.BoxGeometry(0.72, 0.08, depth - 0.6);
+      disposableGeos.push(shelfNS, shelfEW);
+      const northIce = new THREE.Mesh(shelfNS, this.iceEdgeMat);
+      northIce.position.set(cx, waterY - 0.01, cz - depth * 0.5 + 0.34);
+      const southIce = new THREE.Mesh(shelfNS, this.iceEdgeMat);
+      southIce.position.set(cx, waterY - 0.01, cz + depth * 0.5 - 0.34);
+      const westIce = new THREE.Mesh(shelfEW, this.iceEdgeMat);
+      westIce.position.set(cx - width * 0.5 + 0.34, waterY - 0.01, cz);
+      const eastIce = new THREE.Mesh(shelfEW, this.iceEdgeMat);
+      eastIce.position.set(cx + width * 0.5 - 0.34, waterY - 0.01, cz);
+      for (const ice of [northIce, southIce, westIce, eastIce]) {
+        ice.receiveShadow = true;
+        chunkGroup.add(ice);
+      }
+    }
 
     // Swimming pixel-art fish inside the generated lake/pond
     const fishCount = isLake ? 5 : 3;
     for (let i = 0; i < fishCount; i++) {
       const mat = i % 2 === 0 ? this.fishGoldMat : this.fishBlueMat;
       const mesh = new THREE.Mesh(this.fishGeo, mat);
-      mesh.position.set(cx, -0.11, cz);
+      mesh.position.set(cx, waterY - 0.11, cz);
       chunkGroup.add(mesh);
       chunkFish.push({
         mesh,
@@ -1268,7 +1849,7 @@ export class FarmWorld {
       const pad = new THREE.Mesh(this.lilyGeo, this.lilyMat);
       pad.position.set(
         cx + (rand() - 0.5) * (width - 1.4),
-        -0.02,
+        waterY - 0.02,
         cz + (rand() - 0.5) * (depth - 1.4),
       );
       pad.receiveShadow = true;
@@ -1288,7 +1869,7 @@ export class FarmWorld {
         width: 0.72,
         height: 0.92,
       });
-      sprite.mesh.position.set(rx, 0, rz);
+      sprite.mesh.position.set(rx, waterY, rz);
       chunkGroup.add(sprite.mesh);
       disposableSprites.push(sprite);
       swayingProps.push({ mesh: sprite.mesh, phase: rx + rz, amplitude: 0.05 });
@@ -1309,7 +1890,7 @@ export class FarmWorld {
     const disposableGeos: THREE.BufferGeometry[] = [];
     const disposableSprites: PixelSprite[] = [];
 
-    const lake = this.getChunkLakeSpec(cx, cz, rand);
+    const lake = this.getChunkLakeSpec(cx, cz);
 
     const buckets: Record<BaseTileType, Array<[number, number]>> = {
       grass: [],
@@ -1318,6 +1899,8 @@ export class FarmWorld {
       sand: [],
       cobble: [],
       dirt: [],
+      snow: [],
+      frostShore: [],
     };
 
     const startX = cx * CHUNK_SIZE;
@@ -1333,7 +1916,7 @@ export class FarmWorld {
           continue;
         }
 
-        // Skip generated lake/pond basin and surround it with a sandy shore
+        // Skip generated lake/pond basin and surround it with a sandy or frosted shore
         if (lake) {
           const halfW = lake.width * 0.5;
           const halfD = lake.depth * 0.5;
@@ -1341,7 +1924,7 @@ export class FarmWorld {
             continue;
           }
           if (Math.abs(wx - lake.cx) < halfW + 1.5 && Math.abs(wz - lake.cz) < halfD + 1.5) {
-            buckets.sand.push([wx, wz]);
+            buckets[lake.isSnow ? 'frostShore' : 'sand'].push([wx, wz]);
             continue;
           }
         }
@@ -1351,7 +1934,6 @@ export class FarmWorld {
       }
     }
 
-    const dummy = new THREE.Object3D();
     for (const type of [
       'grass',
       'grassFlowers',
@@ -1359,23 +1941,16 @@ export class FarmWorld {
       'sand',
       'cobble',
       'dirt',
+      'snow',
+      'frostShore',
     ] as BaseTileType[]) {
       const coords = buckets[type];
       if (coords.length === 0) continue;
-      const instanced = new THREE.InstancedMesh(
-        this.chunkTileGeo,
-        this.tileMaterials[type],
-        coords.length,
-      );
-      instanced.receiveShadow = true;
-      for (let i = 0; i < coords.length; i++) {
-        dummy.position.set(coords[i][0], 0, coords[i][1]);
-        dummy.updateMatrix();
-        instanced.setMatrixAt(i, dummy.matrix);
-      }
-      instanced.instanceMatrix.needsUpdate = true;
-      chunkGroup.add(instanced);
-      instancedMeshes.push(instanced);
+      const geo = this.buildElevatedChunkTileGeometry(coords);
+      const mesh = new THREE.Mesh(geo, this.tileMaterials[type]);
+      mesh.receiveShadow = true;
+      chunkGroup.add(mesh);
+      disposableGeos.push(geo);
     }
 
     if (lake) {
@@ -1406,6 +1981,17 @@ export class FarmWorld {
       disposableSprites,
     );
 
+    const wildSpawns = this.computeChunkWildSpawns(
+      cx,
+      cz,
+      key,
+      colliderPrefix,
+      startX,
+      startZ,
+      lake,
+      rand,
+    );
+
     this.chunksGroup.add(chunkGroup);
     this.loadedChunks.set(key, {
       key,
@@ -1417,11 +2003,62 @@ export class FarmWorld {
       props,
       fish: chunkFish,
       lake,
+      wildSpawns,
       swayingProps,
       instancedMeshes,
       disposableGeos,
       disposableSprites,
     });
+  }
+
+  private computeChunkWildSpawns(
+    cx: number,
+    cz: number,
+    chunkKey: string,
+    colliderPrefix: string,
+    startX: number,
+    startZ: number,
+    lake: ChunkLakeSpec | null,
+    rand: () => number,
+  ): WildAnimalSpawnSpec[] {
+    // Keep starter homestead chunks clear of wild spawns
+    if (Math.abs(cx) <= 1 && Math.abs(cz) <= 1) return [];
+
+    const roll = rand();
+    const count = roll < 0.35 ? 0 : roll < 0.82 ? 1 : 2;
+    if (count === 0) return [];
+
+    const spawns: WildAnimalSpawnSpec[] = [];
+    for (let i = 0; i < count; i++) {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const wx = startX + 2.5 + rand() * (CHUNK_SIZE - 5);
+        const wz = startZ + 2.5 + rand() * (CHUNK_SIZE - 5);
+        if (this.isOnDirtRoad(wx, wz)) continue;
+        if (this.collision.isPointBlocked(wx, wz, 0.9)) continue;
+
+        const isSnow = this.isSnowBiomeAt(wx, wz);
+        let speciesId: AnimalSpeciesId;
+        if (isSnow) {
+          speciesId = SNOW_WILD_SPECIES[Math.floor(rand() * SNOW_WILD_SPECIES.length)];
+        } else if (lake && Math.hypot(wx - lake.cx, wz - lake.cz) < Math.max(lake.width, lake.depth) * 0.75 + 2.5) {
+          speciesId = WATER_WILD_SPECIES[Math.floor(rand() * WATER_WILD_SPECIES.length)];
+        } else {
+          speciesId = ANIMAL_CATALOG[Math.floor(rand() * ANIMAL_CATALOG.length)].id;
+        }
+        const gender: Gender = rand() > 0.5 ? 'female' : 'male';
+        spawns.push({
+          id: `${colliderPrefix}wild_${i}`,
+          chunkKey,
+          speciesId,
+          gender,
+          x: wx,
+          z: wz,
+          isSnow,
+        });
+        break;
+      }
+    }
+    return spawns;
   }
 
   private populateChunkProps(
@@ -1459,11 +2096,12 @@ export class FarmWorld {
       if (this.collision.isPointBlocked(tx, tz, 1.75)) continue;
 
       const id = `${colliderPrefix}tree_${slot}`;
+      const treeGroundY = this.getTerrainHeightAt(tx, tz);
       if (this.choppedTrees.has(id)) {
         const stumpId = `${id}_stump`;
         if (!this.clearedProps.has(stumpId)) {
           const stump = new THREE.Mesh(this.stumpGeo, this.barkMat);
-          stump.position.set(tx, 0.14, tz);
+          stump.position.set(tx, treeGroundY + 0.14, tz);
           stump.castShadow = true;
           stump.receiveShadow = true;
           chunkGroup.add(stump);
@@ -1482,9 +2120,10 @@ export class FarmWorld {
       }
 
       const scale = 0.92 + rand() * 0.34;
-      const isPine = biome < -0.1 || n < -0.15 || rand() > 0.55;
+      const inSnow = this.isSnowBiomeAt(tx, tz);
+      const isPine = inSnow || biome < -0.1 || n < -0.15 || rand() > 0.55;
       const canopyGroup = new THREE.Group();
-      canopyGroup.position.set(tx, 0, tz);
+      canopyGroup.position.set(tx, treeGroundY, tz);
       canopyGroup.scale.setScalar(scale);
 
       const trunk = new THREE.Mesh(this.trunkGeo, this.barkMat);
@@ -1494,16 +2133,23 @@ export class FarmWorld {
       canopyGroup.add(trunk);
 
       if (isPine) {
-        const tier1 = new THREE.Mesh(this.pineTierGeo1, this.pineMat);
+        const pMat = inSnow ? this.snowPineMat : this.pineMat;
+        const tier1 = new THREE.Mesh(this.pineTierGeo1, pMat);
         tier1.position.y = 2.15;
         tier1.castShadow = true;
-        const tier2 = new THREE.Mesh(this.pineTierGeo2, this.pineMat);
+        const tier2 = new THREE.Mesh(this.pineTierGeo2, pMat);
         tier2.position.y = 3.15;
         tier2.castShadow = true;
-        const tier3 = new THREE.Mesh(this.pineTierGeo3, this.pineMat);
+        const tier3 = new THREE.Mesh(this.pineTierGeo3, pMat);
         tier3.position.y = 4.0;
         tier3.castShadow = true;
         canopyGroup.add(tier1, tier2, tier3);
+        if (inSnow) {
+          const cap = new THREE.Mesh(this.snowCapGeo, this.snowCapMat);
+          cap.position.y = 4.42;
+          cap.castShadow = true;
+          canopyGroup.add(cap);
+        }
       } else {
         const c1 = new THREE.Mesh(this.oakCanopyGeo1, this.foliageMat);
         c1.position.y = 2.05;
@@ -1543,13 +2189,15 @@ export class FarmWorld {
       if (this.collision.isPointBlocked(rx, rz, 1.35)) continue;
 
       const b = this.biomeNoise(rx, rz);
+      const inSnow = this.isSnowBiomeAt(rx, rz);
+      const propGroundY = this.getTerrainHeightAt(rx, rz);
       if (b < -0.22 || rz < -17 || slot === 0) {
         const rockId = `${colliderPrefix}rock_${slot}`;
         if (this.clearedProps.has(rockId)) continue;
         const s = 0.65 + rand() * 0.45;
-        const boulder = new THREE.Mesh(this.boulderGeo, this.boulderMat);
+        const boulder = new THREE.Mesh(this.boulderGeo, inSnow ? this.iceRockMat : this.boulderMat);
         boulder.scale.setScalar(s);
-        boulder.position.set(rx, s * 0.55, rz);
+        boulder.position.set(rx, propGroundY + s * 0.5, rz);
         boulder.castShadow = true;
         boulder.receiveShadow = true;
         chunkGroup.add(boulder);
@@ -1564,11 +2212,30 @@ export class FarmWorld {
           mesh: boulder,
           cleared: false,
         });
+      } else if (inSnow && rand() < 0.72) {
+        const driftId = `${colliderPrefix}drift_${slot}`;
+        if (this.clearedProps.has(driftId)) continue;
+        const drift = new THREE.Mesh(this.snowdriftGeo, this.snowCapMat);
+        drift.scale.set(1.25, 0.42, 0.95);
+        drift.position.set(rx, propGroundY + 0.16, rz);
+        drift.castShadow = true;
+        drift.receiveShadow = true;
+        chunkGroup.add(drift);
+        props.push({
+          id: driftId,
+          kind: 'snowdrift',
+          x: rx,
+          z: rz,
+          radius: 0.65,
+          hasCollider: false,
+          mesh: drift,
+          cleared: false,
+        });
       } else if (rand() < 0.72) {
         const bushId = `${colliderPrefix}bush_${slot}`;
         if (this.clearedProps.has(bushId)) continue;
         const bush = new THREE.Mesh(this.bushGeo, this.foliageMat);
-        bush.position.set(rx, 0.325, rz);
+        bush.position.set(rx, propGroundY + 0.3, rz);
         bush.castShadow = true;
         bush.receiveShadow = true;
         chunkGroup.add(bush);
@@ -1592,6 +2259,7 @@ export class FarmWorld {
       const fz = startZ + 1 + rand() * (CHUNK_SIZE - 2);
       if (fx >= 4.2 && fx <= 10.8 && fz >= 2.8 && fz <= 8.2) continue;
       if (this.isOnDirtRoad(fx, fz)) continue;
+      if (this.isSnowBiomeAt(fx, fz)) continue;
       if (this.collision.isPointBlocked(fx, fz, 0.45)) continue;
 
       const flowerId = `${colliderPrefix}flower_${slot}`;
@@ -1604,7 +2272,7 @@ export class FarmWorld {
         castShadow: false,
         receiveShadow: true,
       });
-      sprite.mesh.position.set(fx, 0, fz);
+      sprite.mesh.position.set(fx, this.getTerrainHeightAt(fx, fz), fz);
       chunkGroup.add(sprite.mesh);
       disposableSprites.push(sprite);
       swayingProps.push({ mesh: sprite.mesh, phase: fx * 0.7 + fz * 0.5, amplitude: 0.045 });

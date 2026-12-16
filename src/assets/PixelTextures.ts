@@ -2,12 +2,27 @@ import * as THREE from 'three';
 import { createSeededRandom } from '../utils/random';
 import type { AnimalSpeciesId, VegetableId } from './FarmCatalog';
 
+export type EquippedItemId =
+  | 'hand'
+  | 'axe'
+  | 'shovel'
+  | 'seeds'
+  | 'water'
+  | 'fence'
+  | 'shed'
+  | 'paver'
+  | 'fishingRod';
+
 export interface PixelTextureKit {
   grass: THREE.CanvasTexture;
   grassFlowers: THREE.CanvasTexture;
   forestMoss: THREE.CanvasTexture;
   sand: THREE.CanvasTexture;
   cobble: THREE.CanvasTexture;
+  snow: THREE.CanvasTexture;
+  frostShore: THREE.CanvasTexture;
+  snowPine: THREE.CanvasTexture;
+  iceRock: THREE.CanvasTexture;
   dirtPath: THREE.CanvasTexture;
   tilledSoil: THREE.CanvasTexture;
   wetTilledSoil: THREE.CanvasTexture;
@@ -24,6 +39,8 @@ export interface PixelTextureKit {
   farmerFemaleSheet: THREE.CanvasTexture;
   merchantSprite: THREE.CanvasTexture;
   animals: Record<AnimalSpeciesId, THREE.CanvasTexture>;
+  tools: Record<EquippedItemId, THREE.CanvasTexture>;
+  wildBadge: THREE.CanvasTexture;
   fishGold: THREE.CanvasTexture;
   fishBlue: THREE.CanvasTexture;
   cropSprout: THREE.CanvasTexture;
@@ -995,6 +1012,242 @@ function createCobbleTexture(): THREE.CanvasTexture {
   return toPixelTexture(canvas, true);
 }
 
+function createSnowTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(16, 16);
+  const rand = createSeededRandom(181);
+  const tones = ['#ecf5fc', '#e2eff8', '#f5faff', '#d9e9f5'];
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      px(ctx, x, y, 1, 1, tones[Math.floor(rand() * tones.length)]);
+    }
+  }
+  // Subtle snowdrift ripples & crisp ice sparkles
+  for (let i = 0; i < 6; i++) {
+    const sx = Math.floor(rand() * 13) + 1;
+    const sy = Math.floor(rand() * 14) + 1;
+    px(ctx, sx, sy, 2, 1, '#c3daec');
+    px(ctx, sx, sy - 1, 2, 1, '#ffffff');
+  }
+  return toPixelTexture(canvas, true);
+}
+
+function createFrostShoreTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(16, 16);
+  const rand = createSeededRandom(182);
+  const tones = ['#cde4f4', '#bfd9ec', '#d9ecf8', '#b0cee6'];
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      px(ctx, x, y, 1, 1, tones[Math.floor(rand() * tones.length)]);
+    }
+  }
+  for (let i = 0; i < 5; i++) {
+    px(ctx, Math.floor(rand() * 14), Math.floor(rand() * 14), 2, 1, '#eef8ff');
+  }
+  return toPixelTexture(canvas, true);
+}
+
+function createSnowPineTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(16, 16);
+  const rand = createSeededRandom(183);
+  const greens = ['#2e5b47', '#264d3c', '#386a54', '#214234'];
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      px(ctx, x, y, 1, 1, greens[Math.floor(rand() * greens.length)]);
+    }
+  }
+  // Frosty snow dusting across evergreen boughs
+  for (let y = 0; y < 16; y += 4) {
+    for (let x = 0; x < 16; x++) {
+      if ((x + y) % 3 !== 0) {
+        px(ctx, x, y, 1, 1, '#eaf5ff');
+        if (rand() > 0.45 && y + 1 < 16) px(ctx, x, y + 1, 1, 1, '#cfe6f7');
+      }
+    }
+  }
+  return toPixelTexture(canvas, true);
+}
+
+function createIceRockTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(16, 16);
+  const rand = createSeededRandom(184);
+  const tones = ['#7b8fa3', '#6b7f94', '#8ea3b8', '#9eb4c9'];
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      px(ctx, x, y, 1, 1, tones[Math.floor(rand() * tones.length)]);
+    }
+  }
+  // White frost cap & icy glints
+  px(ctx, 0, 0, 16, 4, '#dfeffc');
+  px(ctx, 2, 4, 5, 2, '#c7e0f4');
+  px(ctx, 10, 4, 4, 2, '#c7e0f4');
+  px(ctx, 3, 1, 4, 1, '#ffffff');
+  px(ctx, 11, 2, 3, 1, '#ffffff');
+  return toPixelTexture(canvas, true);
+}
+
+function createWildBadgeTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(32, 12);
+  // Rounded dark pill background with warm amber border
+  px(ctx, 2, 0, 28, 12, '#241a12');
+  px(ctx, 1, 1, 30, 10, '#241a12');
+  px(ctx, 2, 1, 28, 10, '#f2b84b');
+  px(ctx, 3, 2, 26, 8, '#3d2817');
+
+  // Crisp 3x5 pixel letters: W I L D
+  const c = '#fff3c4';
+  // W (x=5)
+  px(ctx, 5, 3, 1, 5, c);
+  px(ctx, 9, 3, 1, 5, c);
+  px(ctx, 6, 7, 1, 1, c);
+  px(ctx, 8, 7, 1, 1, c);
+  px(ctx, 7, 5, 1, 2, c);
+  // I (x=12)
+  px(ctx, 12, 3, 3, 1, c);
+  px(ctx, 13, 4, 1, 3, c);
+  px(ctx, 12, 7, 3, 1, c);
+  // L (x=17)
+  px(ctx, 17, 3, 1, 5, c);
+  px(ctx, 18, 7, 2, 1, c);
+  // D (x=22)
+  px(ctx, 22, 3, 1, 5, c);
+  px(ctx, 23, 3, 2, 1, c);
+  px(ctx, 23, 7, 2, 1, c);
+  px(ctx, 25, 4, 1, 3, c);
+
+  return toPixelTexture(canvas, false);
+}
+
+function createToolTextures(): Record<EquippedItemId, THREE.CanvasTexture> {
+  const o = '#261811';
+
+  const makeTool = (draw: (ctx: CanvasRenderingContext2D) => void): THREE.CanvasTexture => {
+    const { canvas, ctx } = makeCanvas(16, 16);
+    draw(ctx);
+    return toPixelTexture(canvas, false);
+  };
+
+  const hand = makeTool((ctx) => {
+    // Cozy leather farm glove
+    px(ctx, 5, 4, 6, 7, o);
+    px(ctx, 4, 6, 2, 4, o);
+    px(ctx, 6, 5, 4, 5, '#e8b684');
+    px(ctx, 5, 7, 2, 2, '#e8b684');
+    px(ctx, 6, 4, 1, 2, '#f2c89c');
+    px(ctx, 8, 4, 1, 2, '#f2c89c');
+    px(ctx, 5, 10, 6, 3, '#8c5630');
+    px(ctx, 6, 11, 4, 1, '#c98b55');
+  });
+
+  const axe = makeTool((ctx) => {
+    // Diagonal wooden handle from bottom-left (2,13) to top-right (12,3)
+    for (let i = 0; i < 10; i++) {
+      px(ctx, 2 + i, 13 - i, 2, 2, o);
+      px(ctx, 2 + i, 13 - i, 1, 1, '#9e6234');
+      px(ctx, 3 + i, 13 - i, 1, 1, '#c4834b');
+    }
+    // Steel axe head at top-right
+    px(ctx, 8, 2, 6, 5, o);
+    px(ctx, 9, 3, 4, 3, '#9aa8b8');
+    px(ctx, 11, 2, 3, 5, '#dce7f2');
+    px(ctx, 13, 3, 1, 4, '#ffffff');
+    px(ctx, 10, 6, 4, 2, '#7c8a99');
+  });
+
+  const shovel = makeTool((ctx) => {
+    // Handle
+    for (let i = 0; i < 8; i++) {
+      px(ctx, 2 + i, 13 - i, 2, 2, o);
+      px(ctx, 2 + i, 13 - i, 1, 1, '#9e6234');
+      px(ctx, 3 + i, 13 - i, 1, 1, '#c4834b');
+    }
+    // Steel spade blade at top-right
+    px(ctx, 9, 2, 6, 6, o);
+    px(ctx, 10, 3, 4, 4, '#a2b0bf');
+    px(ctx, 11, 2, 3, 3, '#dce6f2');
+    px(ctx, 13, 2, 2, 2, '#ffffff');
+  });
+
+  const seeds = makeTool((ctx) => {
+    // Cloth seed pouch with sprout emblem
+    px(ctx, 4, 4, 8, 10, o);
+    px(ctx, 5, 3, 6, 2, o);
+    px(ctx, 5, 5, 6, 8, '#d4a66a');
+    px(ctx, 6, 5, 4, 7, '#e6be83');
+    px(ctx, 5, 5, 6, 1, '#9c5c31'); // tie string
+    // Sprout icon on pouch
+    px(ctx, 7, 8, 2, 3, '#4c9938');
+    px(ctx, 6, 7, 2, 2, '#74cc58');
+    px(ctx, 8, 7, 2, 2, '#8de06e');
+  });
+
+  const water = makeTool((ctx) => {
+    // Blue-steel watering can
+    px(ctx, 4, 6, 8, 7, o);
+    px(ctx, 5, 7, 6, 5, '#3b8ec4');
+    px(ctx, 6, 7, 4, 3, '#63b8ec');
+    px(ctx, 6, 7, 2, 1, '#bce9ff');
+    // Top handle
+    px(ctx, 5, 4, 5, 2, o);
+    px(ctx, 6, 4, 3, 1, '#8fd4fa');
+    // Spout pointing right-up
+    px(ctx, 11, 7, 3, 2, o);
+    px(ctx, 12, 6, 3, 2, '#63b8ec');
+    px(ctx, 14, 5, 2, 2, '#bce9ff');
+  });
+
+  const fence = makeTool((ctx) => {
+    // Carpenter mallet + wooden plank
+    for (let i = 0; i < 8; i++) {
+      px(ctx, 3 + i, 13 - i, 2, 2, o);
+      px(ctx, 3 + i, 13 - i, 1, 1, '#b57b46');
+    }
+    px(ctx, 7, 2, 7, 5, o);
+    px(ctx, 8, 3, 5, 3, '#9c6234');
+    px(ctx, 8, 3, 5, 1, '#d49a60');
+  });
+
+  const shed = makeTool((ctx) => {
+    // Golden-trimmed builder's hammer
+    for (let i = 0; i < 8; i++) {
+      px(ctx, 3 + i, 13 - i, 2, 2, o);
+      px(ctx, 3 + i, 13 - i, 1, 1, '#a66936');
+    }
+    px(ctx, 7, 2, 7, 5, o);
+    px(ctx, 8, 3, 5, 3, '#d9a43b');
+    px(ctx, 9, 3, 3, 1, '#ffe38c');
+    px(ctx, 12, 4, 2, 3, '#b88226');
+  });
+
+  const paver = makeTool((ctx) => {
+    // Crisp cobblestone paver slab held in hand
+    px(ctx, 2, 4, 12, 9, o);
+    px(ctx, 3, 5, 5, 3, '#9aa2ab');
+    px(ctx, 3, 5, 5, 1, '#c4ccd4');
+    px(ctx, 9, 5, 4, 3, '#848c96');
+    px(ctx, 9, 5, 4, 1, '#aeb6bf');
+    px(ctx, 3, 9, 4, 3, '#7d858f');
+    px(ctx, 3, 9, 4, 1, '#a3abb5');
+    px(ctx, 8, 9, 5, 3, '#959da6');
+    px(ctx, 8, 9, 5, 1, '#bfc7d0');
+  });
+
+  const fishingRod = makeTool((ctx) => {
+    // Long bamboo fishing rod from bottom-left to top-right
+    for (let i = 0; i < 13; i++) {
+      px(ctx, 1 + i, 14 - i, 2, 2, o);
+      px(ctx, 1 + i, 14 - i, 1, 1, i % 3 === 0 ? '#7a4b25' : '#c9934c');
+    }
+    // Reel near handle
+    px(ctx, 4, 12, 3, 3, o);
+    px(ctx, 5, 13, 1, 1, '#d8e6f2');
+    // Line tip glint at top-right
+    px(ctx, 14, 1, 1, 2, '#eef8ff');
+    px(ctx, 14, 3, 1, 2, '#a7d8f5');
+  });
+
+  return { hand, axe, shovel, seeds, water, fence, shed, paver, fishingRod };
+}
+
 export function createPixelTextureKit(): PixelTextureKit {
   const fishGold = createFishTexture('#f59e36', '#ffe082');
   const farmerMaleSheet = createFarmerSpriteSheet('male');
@@ -1005,6 +1258,10 @@ export function createPixelTextureKit(): PixelTextureKit {
     forestMoss: createForestMossTexture(),
     sand: createSandTexture(),
     cobble: createCobbleTexture(),
+    snow: createSnowTexture(),
+    frostShore: createFrostShoreTexture(),
+    snowPine: createSnowPineTexture(),
+    iceRock: createIceRockTexture(),
     dirtPath: createDirtPathTexture(),
     tilledSoil: createTilledSoilTexture(false),
     wetTilledSoil: createTilledSoilTexture(true),
@@ -1021,6 +1278,8 @@ export function createPixelTextureKit(): PixelTextureKit {
     farmerFemaleSheet,
     merchantSprite: createMerchantSprite(),
     animals: createAnimalSheets(),
+    tools: createToolTextures(),
+    wildBadge: createWildBadgeTexture(),
     fishGold,
     fishBlue: createFishTexture('#4cb5e6', '#b8ecff'),
     cropSprout: createCropSproutTexture(),

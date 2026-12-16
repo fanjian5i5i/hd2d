@@ -10,7 +10,7 @@ import {
   type VegetableId,
 } from '../assets/FarmCatalog';
 
-export type ToolId = 'hand' | 'axe' | 'shovel' | 'seeds' | 'water' | 'fence' | 'shed';
+export type ToolId = 'hand' | 'axe' | 'shovel' | 'seeds' | 'water' | 'fence' | 'shed' | 'paver';
 
 export interface InventoryState {
   gold: number;
@@ -19,6 +19,7 @@ export interface InventoryState {
   fish: number;
   fences: number;
   sheds: number;
+  pavers: number;
   waterLevel: number;
   maxWater: number;
   selectedSeed: VegetableId;
@@ -38,15 +39,18 @@ export const TOOL_ORDER: ToolId[] = [
   'water',
   'fence',
   'shed',
+  'paver',
 ];
 
 export interface HudCallbacks {
   onSelectTool: (index: number) => void;
   onSelectSeed: (vegId: VegetableId) => void;
   onCraftFence: (amount: number) => void;
+  onCraftPaver: (amount: number) => void;
   onCraftShed: () => void;
   onSelectFenceForBuild: () => void;
   onSelectShedForBuild: () => void;
+  onSelectPaverForBuild: () => void;
   onBuySeeds: (vegId: VegetableId) => void;
   onBuyAnimal: (speciesId: AnimalSpeciesId, gender: Gender) => void;
   onBuyFish: (fish: FishStockDef) => void;
@@ -55,8 +59,23 @@ export interface HudCallbacks {
   onTouchAct: () => void;
   onTouchToggleBucket: () => void;
   onTouchTogglePlow: () => void;
+  onTouchRideToggle: () => void;
   onSaveGame: () => void;
   onLogout: () => void;
+}
+
+export interface AnimalInfoSnapshot {
+  name: string;
+  speciesName: string;
+  roleLabel: string;
+  stageLabel: 'Adult' | 'Baby' | 'Wild';
+  isWild: boolean;
+  friendliness: number;
+  tameProgress: number;
+  tameRequired: number;
+  rideReady: boolean;
+  isMounted: boolean;
+  hint: string;
 }
 
 type MerchantTab = 'seeds' | 'animals' | 'fish';
@@ -78,21 +97,28 @@ export class Hud {
   private readonly hotbarWaterBadge: HTMLElement;
   private readonly hotbarFenceBadge: HTMLElement;
   private readonly hotbarShedBadge: HTMLElement;
+  private readonly hotbarPaverBadge: HTMLElement;
   private readonly bagGoldEl: HTMLElement;
   private readonly bagWoodEl: HTMLElement;
   private readonly bagStoneEl: HTMLElement;
   private readonly bagFishEl: HTMLElement;
   private readonly bagFencesEl: HTMLElement;
   private readonly bagShedsEl: HTMLElement;
+  private readonly bagPaversEl: HTMLElement;
   private readonly bagProduceGrid: HTMLElement;
   private readonly craftWoodEl: HTMLElement;
+  private readonly craftStoneEl: HTMLElement;
   private readonly craftFencesEl: HTMLElement;
   private readonly craftShedsEl: HTMLElement;
+  private readonly craftPaversEl: HTMLElement;
   private readonly craftOneBtn: HTMLButtonElement;
   private readonly craftFiveBtn: HTMLButtonElement;
+  private readonly craftPaverOneBtn: HTMLButtonElement;
+  private readonly craftPaverFiveBtn: HTMLButtonElement;
   private readonly craftShedBtn: HTMLButtonElement;
   private readonly bagPlaceFenceBtn: HTMLButtonElement;
   private readonly bagPlaceShedBtn: HTMLButtonElement;
+  private readonly bagPlacePaverBtn: HTMLButtonElement;
   private readonly bagPanel: HTMLElement;
   private readonly craftPanel: HTMLElement;
   private readonly merchantPanel: HTMLElement;
@@ -100,7 +126,16 @@ export class Hud {
   private readonly touchTractorBtns: HTMLElement;
   private readonly touchBucketBtn: HTMLButtonElement;
   private readonly touchPlowBtn: HTMLButtonElement;
+  private readonly touchRideBtn: HTMLButtonElement;
   private readonly touchActBtn: HTMLButtonElement;
+  private readonly animalInfoCard: HTMLElement;
+  private readonly animalInfoName: HTMLElement;
+  private readonly animalInfoStage: HTMLElement;
+  private readonly animalInfoMeta: HTMLElement;
+  private readonly animalInfoBarLabel: HTMLElement;
+  private readonly animalInfoBarValue: HTMLElement;
+  private readonly animalInfoBarFill: HTMLElement;
+  private readonly animalInfoHint: HTMLElement;
   private readonly merchantGoldEl: HTMLElement;
   private readonly merchantLevelEl: HTMLElement;
   private readonly merchantListEl: HTMLElement;
@@ -140,21 +175,28 @@ export class Hud {
     this.hotbarWaterBadge = this.requireEl('hotbar-water-count');
     this.hotbarFenceBadge = this.requireEl('hotbar-fence-count');
     this.hotbarShedBadge = this.requireEl('hotbar-shed-count');
+    this.hotbarPaverBadge = this.requireEl('hotbar-paver-count');
     this.bagGoldEl = this.requireEl('bag-gold');
     this.bagWoodEl = this.requireEl('bag-wood');
     this.bagStoneEl = this.requireEl('bag-stone');
     this.bagFishEl = this.requireEl('bag-fish');
     this.bagFencesEl = this.requireEl('bag-fences');
     this.bagShedsEl = this.requireEl('bag-sheds');
+    this.bagPaversEl = this.requireEl('bag-pavers');
     this.bagProduceGrid = this.requireEl('bag-produce-grid');
     this.craftWoodEl = this.requireEl('craft-wood');
+    this.craftStoneEl = this.requireEl('craft-stone');
     this.craftFencesEl = this.requireEl('craft-fences');
     this.craftShedsEl = this.requireEl('craft-sheds');
+    this.craftPaversEl = this.requireEl('craft-pavers');
     this.craftOneBtn = this.requireEl('craft-fence-1') as HTMLButtonElement;
     this.craftFiveBtn = this.requireEl('craft-fence-5') as HTMLButtonElement;
+    this.craftPaverOneBtn = this.requireEl('craft-paver-1') as HTMLButtonElement;
+    this.craftPaverFiveBtn = this.requireEl('craft-paver-5') as HTMLButtonElement;
     this.craftShedBtn = this.requireEl('craft-shed-1') as HTMLButtonElement;
     this.bagPlaceFenceBtn = this.requireEl('bag-place-fence') as HTMLButtonElement;
     this.bagPlaceShedBtn = this.requireEl('bag-place-shed') as HTMLButtonElement;
+    this.bagPlacePaverBtn = this.requireEl('bag-place-paver') as HTMLButtonElement;
     this.bagPanel = this.requireEl('bag-panel');
     this.craftPanel = this.requireEl('craft-panel');
     this.merchantPanel = this.requireEl('merchant-panel');
@@ -162,7 +204,16 @@ export class Hud {
     this.touchTractorBtns = this.requireEl('touch-tractor-btns');
     this.touchBucketBtn = this.requireEl('touch-bucket-btn') as HTMLButtonElement;
     this.touchPlowBtn = this.requireEl('touch-plow-btn') as HTMLButtonElement;
+    this.touchRideBtn = this.requireEl('touch-ride-btn') as HTMLButtonElement;
     this.touchActBtn = this.requireEl('touch-act-btn') as HTMLButtonElement;
+    this.animalInfoCard = this.requireEl('animal-info-card');
+    this.animalInfoName = this.requireEl('animal-info-name');
+    this.animalInfoStage = this.requireEl('animal-info-stage');
+    this.animalInfoMeta = this.requireEl('animal-info-meta');
+    this.animalInfoBarLabel = this.requireEl('animal-info-bar-label');
+    this.animalInfoBarValue = this.requireEl('animal-info-bar-value');
+    this.animalInfoBarFill = this.requireEl('animal-info-bar-fill');
+    this.animalInfoHint = this.requireEl('animal-info-hint');
     this.merchantGoldEl = this.requireEl('merchant-gold');
     this.merchantLevelEl = this.requireEl('merchant-level');
     this.merchantListEl = this.requireEl('merchant-list');
@@ -238,6 +289,14 @@ export class Hud {
       event.stopPropagation();
       this.callbacks.onCraftFence(5);
     });
+    this.craftPaverOneBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onCraftPaver(1);
+    });
+    this.craftPaverFiveBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onCraftPaver(5);
+    });
     this.craftShedBtn.addEventListener('click', (event) => {
       event.stopPropagation();
       this.callbacks.onCraftShed();
@@ -252,6 +311,11 @@ export class Hud {
       event.stopPropagation();
       this.setBagOpen(false);
       this.callbacks.onSelectShedForBuild();
+    });
+    this.bagPlacePaverBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.setBagOpen(false);
+      this.callbacks.onSelectPaverForBuild();
     });
     this.sellProduceBtn.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -377,6 +441,46 @@ export class Hud {
     this.touchPlowBtn.classList.toggle('on', plowOn);
   }
 
+  setAnimalRideTouchState(showRide: boolean, isRiding: boolean): void {
+    this.touchRideBtn.classList.toggle('visible', showRide || isRiding);
+    this.touchRideBtn.classList.toggle('dismount', isRiding);
+    this.touchRideBtn.textContent = isRiding ? 'DISMOUNT' : 'RIDE';
+  }
+
+  setAnimalInfo(info: AnimalInfoSnapshot | null): void {
+    if (!info) {
+      this.animalInfoCard.classList.remove('visible');
+      return;
+    }
+    this.animalInfoCard.classList.add('visible');
+    this.animalInfoCard.classList.toggle('wild', info.isWild);
+    this.animalInfoCard.classList.toggle('ride-ready', info.rideReady || info.isMounted);
+
+    this.animalInfoName.textContent = info.name;
+    this.animalInfoStage.textContent = info.stageLabel;
+    this.animalInfoStage.className =
+      info.stageLabel === 'Wild'
+        ? 'pill-tag gold'
+        : info.stageLabel === 'Baby'
+          ? 'pill-tag emerald'
+          : 'pill-tag';
+    this.animalInfoMeta.textContent = `${info.speciesName} · ${info.roleLabel}`;
+
+    if (info.isWild) {
+      this.animalInfoBarLabel.textContent = 'Taming';
+      this.animalInfoBarValue.textContent = `${info.tameProgress} / ${info.tameRequired}`;
+      const pct = Math.max(0, Math.min(100, (info.tameProgress / Math.max(1, info.tameRequired)) * 100));
+      this.animalInfoBarFill.style.width = `${pct}%`;
+    } else {
+      this.animalInfoBarLabel.textContent = '♥ Friendliness';
+      this.animalInfoBarValue.textContent = `${info.friendliness} / 100`;
+      const pct = Math.max(0, Math.min(100, info.friendliness));
+      this.animalInfoBarFill.style.width = `${pct}%`;
+    }
+
+    this.animalInfoHint.textContent = info.hint;
+  }
+
   private setupTouchControls(): void {
     const joy = this.requireEl('touch-joystick');
     const knob = this.requireEl('joystick-knob');
@@ -446,6 +550,12 @@ export class Hud {
       event.stopPropagation();
       this.callbacks.onTouchTogglePlow();
     });
+
+    this.touchRideBtn.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.callbacks.onTouchRideToggle();
+    });
   }
 
   setLocation(name: string): void {
@@ -505,6 +615,7 @@ export class Hud {
     this.hotbarWaterBadge.textContent = `${inv.waterLevel}/${inv.maxWater}`;
     this.hotbarFenceBadge.textContent = String(inv.fences);
     this.hotbarShedBadge.textContent = String(inv.sheds);
+    this.hotbarPaverBadge.textContent = String(inv.pavers);
 
     this.bagGoldEl.textContent = `${inv.gold}G`;
     this.bagWoodEl.textContent = String(inv.wood);
@@ -512,16 +623,22 @@ export class Hud {
     this.bagFishEl.textContent = String(inv.fish);
     this.bagFencesEl.textContent = String(inv.fences);
     this.bagShedsEl.textContent = String(inv.sheds);
+    this.bagPaversEl.textContent = String(inv.pavers);
 
     this.craftWoodEl.textContent = String(inv.wood);
+    this.craftStoneEl.textContent = String(inv.stone);
     this.craftFencesEl.textContent = String(inv.fences);
     this.craftShedsEl.textContent = String(inv.sheds);
+    this.craftPaversEl.textContent = String(inv.pavers);
     this.craftOneBtn.disabled = inv.wood < 2;
     this.craftFiveBtn.disabled = inv.wood < 10;
+    this.craftPaverOneBtn.disabled = inv.stone < 2;
+    this.craftPaverFiveBtn.disabled = inv.stone < 10;
     this.craftShedBtn.disabled = inv.wood < 8;
 
     this.bagPlaceFenceBtn.disabled = inv.fences <= 0;
     this.bagPlaceShedBtn.disabled = inv.sheds <= 0;
+    this.bagPlacePaverBtn.disabled = inv.pavers <= 0;
 
     this.merchantGoldEl.textContent = `${inv.gold}G`;
     this.merchantLevelEl.textContent = `Farm Lv.${lvl.level}`;

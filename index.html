@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#2d241b" />
+    <link rel="icon" href="data:," />
+    <title>Meadowvale HD-2D Farm</title>
+  </head>
+  <body>
+    <main id="app">
+      <canvas id="game-canvas" aria-label="HD-2D pixel-art farm canvas"></canvas>
+
+      <header id="top-bar">
+        <div class="hud-panel location-pill">
+          <div class="location-row">
+            <strong id="location-badge">Meadowvale Farm</strong>
+            <span id="day-badge" class="pill-tag">Day 1</span>
+            <span id="weather-badge" class="pill-tag">Sunny</span>
+            <span id="level-badge" class="pill-tag gold">Lv.1</span>
+            <span id="merchant-badge" class="pill-tag emerald">Merchant Here!</span>
+          </div>
+          <div class="xp-bar" title="Farm Level Progress (Daily Production)">
+            <div id="xp-bar-fill"></div>
+          </div>
+          <span class="controls-hint">WASD move &middot; 1-7 tools &middot; E / Click act &middot; B bag</span>
+        </div>
+
+        <div class="top-right-group">
+          <div class="hud-panel resource-pill" aria-label="Resources">
+            <span>Gold <strong id="count-gold">140G</strong></span>
+            <span>Wood <strong id="count-wood">10</strong></span>
+            <span>Stone <strong id="count-stone">0</strong></span>
+            <span>Crops <strong id="count-crops">0</strong></span>
+            <span>Fish <strong id="count-fish">0</strong></span>
+          </div>
+          <button id="bag-toggle-btn" class="hud-btn" type="button">Bag [B]</button>
+          <button id="save-btn" class="hud-btn save-btn" type="button" title="Save Progress">Save</button>
+          <button id="guide-toggle-btn" class="hud-btn guide-btn" type="button" title="Game Guide [H]">? Guide</button>
+          <button id="logout-btn" class="hud-btn logout-btn" type="button" title="Switch Account / Log Out">Log Out</button>
+        </div>
+      </header>
+
+      <div id="toast" role="status" aria-live="polite"></div>
+      <div id="action-prompt" aria-live="polite"></div>
+
+      <!-- Mobile / Touch Virtual Controls (hidden on desktop) -->
+      <div id="touch-controls" aria-label="Touch controls">
+        <div id="touch-joystick" role="slider" aria-label="Move joystick" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="joystick-knob"></div>
+        </div>
+
+        <div id="touch-actions">
+          <div id="touch-tractor-btns">
+            <button id="touch-bucket-btn" class="touch-btn secondary" type="button">Bucket ON</button>
+            <button id="touch-plow-btn" class="touch-btn secondary" type="button">Plow ON</button>
+          </div>
+          <button id="touch-act-btn" class="touch-btn primary" type="button">ACT</button>
+        </div>
+      </div>
+
+      <nav id="hotbar" aria-label="Tool hotbar">
+        <button class="hotbar-slot active" type="button" data-slot="0" title="Hand — Pet, Harvest, Fish, Trade, Enter House">
+          <span class="slot-key">1</span>
+          <svg class="slot-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="6" y="3" width="2" height="6" fill="#f4c599"/>
+            <rect x="8" y="2" width="2" height="7" fill="#f4c599"/>
+            <rect x="10" y="3" width="2" height="6" fill="#f4c599"/>
+            <rect x="4" y="6" width="2" height="4" fill="#dfa678"/>
+            <rect x="5" y="8" width="7" height="5" fill="#f4c599"/>
+          </svg>
+          <span class="slot-label">Hand</span>
+        </button>
+
+        <button class="hotbar-slot" type="button" data-slot="1" title="Axe — Chop down trees for Wood">
+          <span class="slot-key">2</span>
+          <svg class="slot-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="4" y="10" width="2" height="4" fill="#8f5d34"/>
+            <rect x="6" y="8" width="2" height="4" fill="#8f5d34"/>
+            <rect x="8" y="6" width="2" height="4" fill="#8f5d34"/>
+            <rect x="8" y="2" width="5" height="5" fill="#cfd6de"/>
+            <rect x="11" y="3" width="2" height="4" fill="#eef4fa"/>
+          </svg>
+          <span class="slot-label">Axe</span>
+        </button>
+
+        <button class="hotbar-slot" type="button" data-slot="2" title="Shovel — Cultivate raw land into farmland">
+          <span class="slot-key">3</span>
+          <svg class="slot-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="9" y="2" width="4" height="2" fill="#8f5d34"/>
+            <rect x="8" y="4" width="2" height="5" fill="#a87040"/>
+            <rect x="5" y="8" width="5" height="4" fill="#bcc5cf"/>
+            <rect x="4" y="11" width="4" height="3" fill="#dce3eb"/>
+          </svg>
+          <span class="slot-label">Shovel</span>
+        </button>
+
+        <button class="hotbar-slot" type="button" data-slot="3" title="Seeds — Plant crops (press 4 again to cycle)">
+          <span class="slot-key">4</span>
+          <span class="slot-badge" id="hotbar-seed-count">6</span>
+          <svg class="slot-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="4" y="4" width="8" height="9" fill="#d9b477"/>
+            <rect x="5" y="3" width="6" height="2" fill="#b38849"/>
+            <rect x="7" y="6" width="2" height="5" fill="#52a844"/>
+            <rect x="5" y="7" width="2" height="2" fill="#77cf5d"/>
+            <rect x="9" y="7" width="2" height="2" fill="#77cf5d"/>
+          </svg>
+          <span class="slot-label" id="hotbar-seed-name">Turnip</span>
+        </button>
+
+        <button class="hotbar-slot" type="button" data-slot="4" title="Watering Can — Water soil & crops (refill at Pond or Well)">
+          <span class="slot-key">5</span>
+          <span class="slot-badge" id="hotbar-water-count">10/10</span>
+          <svg class="slot-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="5" y="6" width="7" height="6" fill="#4f95c9"/>
+            <rect x="6" y="4" width="5" height="2" fill="#7ec2f0"/>
+            <rect x="2" y="7" width="3" height="2" fill="#7ec2f0"/>
+            <rect x="11" y="7" width="3" height="4" fill="#3a74a3"/>
+          </svg>
+          <span class="slot-label">Water</span>
+        </button>
+
+        <button class="hotbar-slot" type="button" data-slot="5" title="Fence — Place crafted fences onto open tiles">
+          <span class="slot-key">6</span>
+          <span class="slot-badge" id="hotbar-fence-count">2</span>
+          <svg class="slot-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="3" y="3" width="3" height="10" fill="#a87040"/>
+            <rect x="10" y="3" width="3" height="10" fill="#a87040"/>
+            <rect x="2" y="5" width="12" height="2" fill="#c98f55"/>
+            <rect x="2" y="9" width="12" height="2" fill="#c98f55"/>
+          </svg>
+          <span class="slot-label">Fence</span>
+        </button>
+
+        <button class="hotbar-slot" type="button" data-slot="6" title="Animal Shed — Place in pasture for Male + Female pairs to breed">
+          <span class="slot-key">7</span>
+          <span class="slot-badge" id="hotbar-shed-count">0</span>
+          <svg class="slot-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <polygon points="8,2 14,7 2,7" fill="#9c563b"/>
+            <rect x="3" y="7" width="10" height="7" fill="#a87040"/>
+            <rect x="6" y="9" width="4" height="5" fill="#4f331d"/>
+            <rect x="6" y="12" width="4" height="2" fill="#e0b95a"/>
+          </svg>
+          <span class="slot-label">Shed</span>
+        </button>
+      </nav>
+
+      <!-- Bag / Inventory Modal -->
+      <section id="bag-panel" class="modal-panel" aria-label="Farm Bag">
+        <div class="modal-header">
+          <h2>Farm Bag</h2>
+          <button id="bag-close-btn" class="close-btn" type="button" aria-label="Close bag">&times;</button>
+        </div>
+
+        <div class="bag-materials">
+          <div class="bag-mat-row">
+            <span>Gold Coins</span>
+            <strong id="bag-gold">140G</strong>
+          </div>
+          <div class="bag-mat-row">
+            <span>Wood (chop trees / Tractor Bucket)</span>
+            <strong id="bag-wood">10</strong>
+          </div>
+          <div class="bag-mat-row">
+            <span>Stone (Tractor Front Bucket on rocks)</span>
+            <strong id="bag-stone">0</strong>
+          </div>
+          <div class="bag-mat-row">
+            <span>Fish (caught at Pond)</span>
+            <strong id="bag-fish">0</strong>
+          </div>
+          <div class="bag-mat-row">
+            <span>Wooden Fences</span>
+            <div class="bag-mat-actions">
+              <strong id="bag-fences">2</strong>
+              <button id="bag-place-fence" class="action-btn" type="button">Build</button>
+            </div>
+          </div>
+          <div class="bag-mat-row">
+            <span>Animal Breeding Sheds</span>
+            <div class="bag-mat-actions">
+              <strong id="bag-sheds">0</strong>
+              <button id="bag-place-shed" class="action-btn" type="button">Build</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="bag-section-title">Vegetables &amp; Seeds (s: seeds | count: harvested)</div>
+        <div id="bag-produce-grid" class="bag-produce-grid"></div>
+      </section>
+
+      <!-- Farmhouse Crafting Workbench Modal -->
+      <section id="craft-panel" class="modal-panel" aria-label="Crafting Workbench">
+        <div class="modal-header">
+          <h2>Farmhouse Workbench</h2>
+          <button id="craft-close-btn" class="close-btn" type="button" aria-label="Close crafting">&times;</button>
+        </div>
+
+        <div class="craft-summary">
+          <span>Wood: <strong id="craft-wood">10</strong></span>
+          <span>Fences: <strong id="craft-fences">2</strong></span>
+          <span>Sheds: <strong id="craft-sheds">0</strong></span>
+        </div>
+
+        <div class="craft-list">
+          <div class="craft-recipe">
+            <div class="recipe-info">
+              <strong>Wooden Fence</strong>
+              <span>2 Wood &rarr; 1 Placeable Fence</span>
+            </div>
+            <div class="recipe-actions">
+              <button id="craft-fence-1" class="action-btn" type="button">Craft &times;1</button>
+              <button id="craft-fence-5" class="action-btn" type="button">Craft &times;5</button>
+            </div>
+          </div>
+
+          <div class="craft-recipe">
+            <div class="recipe-info">
+              <strong>Animal Breeding Shed</strong>
+              <span>8 Wood &rarr; 1 Shed (lets ♀ + ♂ pairs breed!)</span>
+            </div>
+            <div class="recipe-actions">
+              <button id="craft-shed-1" class="action-btn" type="button">Craft &times;1</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Traveling Merchant Modal -->
+      <section id="merchant-panel" class="modal-panel" aria-label="Traveling Merchant">
+        <div class="modal-header">
+          <h2>Traveling Merchant</h2>
+          <button id="merchant-close-btn" class="close-btn" type="button" aria-label="Close merchant">&times;</button>
+        </div>
+
+        <div class="craft-summary">
+          <span>Gold: <strong id="merchant-gold">140G</strong></span>
+          <strong id="merchant-level">Farm Lv.1</strong>
+          <button id="merchant-sell-btn" class="action-btn" type="button">Sell All Crops &amp; Fish</button>
+        </div>
+
+        <div id="merchant-tabs" class="tab-bar">
+          <button class="tab-btn active" type="button" data-tab="seeds">Seeds</button>
+          <button class="tab-btn" type="button" data-tab="animals">Animals (♀/♂)</button>
+          <button class="tab-btn" type="button" data-tab="fish">Pond Fish</button>
+        </div>
+
+        <div id="merchant-list" class="shop-list"></div>
+      </section>
+
+      <!-- Farm Guide Modal -->
+      <section id="guide-panel" class="modal-panel guide-modal" aria-label="Farm Guide">
+        <div class="modal-header">
+          <h2>Meadowvale Farm Guide</h2>
+          <button id="guide-close-btn" class="close-btn" type="button" aria-label="Close guide">&times;</button>
+        </div>
+
+        <div class="guide-body">
+          <article class="guide-section">
+            <h3>1. Controls</h3>
+            <ul>
+              <li><strong>Desktop:</strong> <code>WASD</code> / Arrow keys to move &amp; drive, <code>1&ndash;7</code> or mouse wheel to switch tools, <code>E</code> / <code>Space</code> / Click to interact, <code>B</code> for Bag, <code>H</code> or <code>?</code> for Guide, <code>Esc</code> to close modals.</li>
+              <li><strong>Mobile / Touch:</strong> Use the bottom-left <strong>virtual joystick</strong> to walk or steer the tractor, tap <strong>ACT</strong> on the bottom-right to interact or use tools, and tap <strong>Bucket</strong> / <strong>Plow</strong> while driving.</li>
+            </ul>
+          </article>
+
+          <article class="guide-section">
+            <h3>2. Tools &amp; Hotbar</h3>
+            <ul>
+              <li><strong>[1] Hand:</strong> Pet animals, harvest ripe crops, fish at ponds/lakes, trade with the Merchant, sell at the Shipping Bin, enter the Farmhouse, or assign Animal Shed species.</li>
+              <li><strong>[2] Axe:</strong> Chop down Oak &amp; Pine trees for Wood.</li>
+              <li><strong>[3] Shovel:</strong> Till raw grass, moss, or dirt into farmland plots.</li>
+              <li><strong>[4] Seeds:</strong> Plant seeds on tilled soil. Press <code>4</code> again (or pick in Bag) to cycle all 12 vegetables.</li>
+              <li><strong>[5] Watering Can:</strong> Water crops (10/10 capacity). Refill at the Well, farm Pond, or any procedural Lake/Pond.</li>
+              <li><strong>[6] Fence &amp; [7] Animal Shed:</strong> Place crafted fences and breeding sheds onto open ground.</li>
+            </ul>
+          </article>
+
+          <article class="guide-section">
+            <h3>3. Farming &amp; Dynamic Weather</h3>
+            <ul>
+              <li>Till soil, plant any of the <strong>12 vegetables</strong> (Turnip, Carrot, Potato, Tomato, Pumpkin, Corn, Cabbage, Radish, Eggplant, Bell Pepper, Onion, Lettuce), and keep them watered through 3 growth stages until harvest.</li>
+              <li>Weather shifts each day between <strong>Sunny</strong>, <strong>Breezy</strong>, <strong>Rainy</strong>, and <strong>Misty</strong>. On <strong>Rainy</strong> days, rain automatically waters all tilled farmland!</li>
+            </ul>
+          </article>
+
+          <article class="guide-section">
+            <h3>4. Animals &amp; Breeding Sheds</h3>
+            <ul>
+              <li>Raise up to <strong>10 animal species</strong> (Chicken, Cow, Sheep, Pig, Goat, Duck, Rabbit, Horse, Donkey, Turkey), each with Female (&#9792;) and Male (&#9794;) roles (e.g., Hen/Rooster, Cow/Bull).</li>
+              <li>Craft an <strong>Animal Shed</strong> (8 Wood) at the Farmhouse Workbench, place it in open pasture, and press <code>E</code> with Hand to assign a species. When you own both &#9792; + &#9794; of that species, the shed breeds baby animals that grow into adults!</li>
+            </ul>
+          </article>
+
+          <article class="guide-section">
+            <h3>5. Tractor (2-Row Plow &amp; Front Bucket)</h3>
+            <ul>
+              <li>Walk near the red Tractor parked by the farmhouse and press <code>E</code> (or <strong>ACT</strong>) to drive or exit.</li>
+              <li><strong>Rear 2-Row Plow (<code>F</code> / <code>Space</code> / Click):</strong> Automatically cultivates 2 adjacent rows at once as you drive.</li>
+              <li><strong>Front Loader Bucket (<code>Q</code>):</strong> Sweeps and gathers obstacles ahead of you &mdash; <strong>Rocks</strong> give Stone, <strong>Bushes</strong> &amp; <strong>Trees/Stumps</strong> give Wood (+ bonus Seeds), and <strong>Wildflowers</strong> give random Seeds! Permanent buildings, fences, water, and animals stay safe.</li>
+            </ul>
+          </article>
+
+          <article class="guide-section">
+            <h3>6. Fishing &amp; Endless Procedural World</h3>
+            <ul>
+              <li>Explore endlessly in any direction &mdash; new 16&times;16 chunks stream smoothly with meadows, forests, sandy coves, rocky highlands, dirt trails, and random <strong>Lakes &amp; Ponds</strong> full of swimming fish.</li>
+              <li>Walk to the shore of the farm Pond or any procedural Lake/Pond and press <code>E</code> with Hand to fish (+Fish &amp; XP), or refill your Watering Can. All tilled soil, crops, fences, sheds, and cleared obstacles persist when you return.</li>
+            </ul>
+          </article>
+
+          <article class="guide-section">
+            <h3>7. House, Crafting, Merchant &amp; Leveling</h3>
+            <ul>
+              <li>Enter the <strong>Farmhouse</strong> door (<code>E</code>) to use the <strong>Crafting Workbench</strong> (Fences &amp; Animal Sheds) or sleep in the <strong>Bed</strong> to advance to the next morning.</li>
+              <li>Every morning, your animals, crops, sheds, and pond fish generate <strong>Daily Gold &amp; Farm XP</strong>. Raising your <strong>Farm Level</strong> unlocks higher-tier seeds, animals, and pond fish!</li>
+              <li>The <strong>Traveling Merchant</strong> visits the crossroads on odd days (Day 1, 3, 5&hellip;) to buy/sell goods, and you can also sell harvested crops &amp; fish anytime at the <strong>Shipping Bin</strong> beside the farmhouse.</li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <!-- Login & Account Registration Overlay -->
+      <div id="auth-overlay" class="auth-overlay visible" role="dialog" aria-modal="true" aria-label="Account Login">
+        <div class="auth-card">
+          <div class="auth-brand">
+            <h1>Meadowvale HD-2D</h1>
+            <p>Sign in to load your farm or create a new homestead</p>
+          </div>
+
+          <div class="tab-bar auth-tabs">
+            <button id="auth-tab-login" class="tab-btn active" type="button">Log In</button>
+            <button id="auth-tab-register" class="tab-btn" type="button">Create Account</button>
+          </div>
+
+          <form id="auth-form" class="auth-form" novalidate>
+            <label class="auth-field">
+              <span>Username</span>
+              <input id="auth-username" type="text" autocomplete="username" maxlength="24" placeholder="e.g. farmer_alex" required />
+            </label>
+
+            <label class="auth-field">
+              <span>Password</span>
+              <input id="auth-password" type="password" autocomplete="current-password" maxlength="64" placeholder="At least 4 characters" required />
+            </label>
+
+            <div id="auth-register-fields" class="auth-register-fields">
+              <label class="auth-field">
+                <span>Farm Name</span>
+                <input id="auth-farm-name" type="text" maxlength="32" value="Meadowvale Farm" placeholder="Name your farm" />
+              </label>
+
+              <div class="auth-field">
+                <span>Choose Your Farmer</span>
+                <div class="gender-picker" role="radiogroup" aria-label="Character gender">
+                  <button id="gender-male-btn" class="gender-card active" type="button" data-gender="male" aria-pressed="true">
+                    <img id="preview-male" class="farmer-preview" alt="Male farmer preview" />
+                    <strong>Male</strong>
+                    <span>Blue Overalls</span>
+                  </button>
+                  <button id="gender-female-btn" class="gender-card" type="button" data-gender="female" aria-pressed="false">
+                    <img id="preview-female" class="farmer-preview" alt="Female farmer preview" />
+                    <strong>Female</strong>
+                    <span>Berry Pinafore</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div id="auth-error" class="auth-error" role="alert"></div>
+
+            <button id="auth-submit-btn" class="auth-submit-btn" type="submit">Enter Farm</button>
+          </form>
+        </div>
+      </div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

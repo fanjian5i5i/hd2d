@@ -1,14 +1,32 @@
 import {
   ANIMAL_CATALOG,
+  ATTACHMENT_CATALOG,
   computeFarmLevel,
+  computeSellXp,
   FISH_CATALOG,
-  VEGETABLE_BY_ID,
+  FISH_SELL_PRICE,
+  TRACTOR_CATALOG,
   VEGETABLE_CATALOG,
   type AnimalSpeciesId,
   type FishStockDef,
   type Gender,
+  type TractorAttachmentId,
+  type TractorTierId,
   type VegetableId,
 } from '../assets/FarmCatalog';
+import {
+  applyDomTranslations,
+  getLang,
+  onLangChange,
+  t,
+  tAnimalGenderLabel,
+  tAnimalSpecies,
+  tAttachmentName,
+  tFish,
+  tTractorName,
+  tVeg,
+  toggleLang,
+} from '../i18n/translations';
 
 export type ToolId = 'hand' | 'axe' | 'shovel' | 'seeds' | 'water' | 'fence' | 'shed' | 'paver';
 
@@ -54,12 +72,19 @@ export interface HudCallbacks {
   onBuySeeds: (vegId: VegetableId) => void;
   onBuyAnimal: (speciesId: AnimalSpeciesId, gender: Gender) => void;
   onBuyFish: (fish: FishStockDef) => void;
+  onBuyOrEquipTractor: (tierId: TractorTierId) => void;
+  onBuyAttachment: (attachmentId: TractorAttachmentId) => void;
   onSellAllProduce: () => void;
+  onSellProduceItem: (kind: 'veg' | 'fish', vegId?: VegetableId) => void;
   onVirtualMove: (x: number, y: number) => void;
   onTouchAct: () => void;
   onTouchToggleBucket: () => void;
   onTouchTogglePlow: () => void;
+  onTouchCycleAttachment: () => void;
   onTouchRideToggle: () => void;
+  onAnimalPickupToggle: () => void;
+  onAnimalFollowToggle: () => void;
+  onToggleAutoFence: () => void;
   onSaveGame: () => void;
   onLogout: () => void;
 }
@@ -68,17 +93,21 @@ export interface AnimalInfoSnapshot {
   name: string;
   speciesName: string;
   roleLabel: string;
-  stageLabel: 'Adult' | 'Baby' | 'Wild';
+  stageKind: 'adult' | 'baby' | 'wild';
   isWild: boolean;
   friendliness: number;
   tameProgress: number;
   tameRequired: number;
   rideReady: boolean;
   isMounted: boolean;
+  canPickUp: boolean;
+  isCarried: boolean;
+  canFollow: boolean;
+  isFollowing: boolean;
   hint: string;
 }
 
-type MerchantTab = 'seeds' | 'animals' | 'fish';
+type MerchantTab = 'sell' | 'seeds' | 'animals' | 'fish' | 'tractors';
 
 export class Hud {
   private readonly slotButtons: HTMLButtonElement[] = [];
@@ -124,18 +153,27 @@ export class Hud {
   private readonly merchantPanel: HTMLElement;
   private readonly guidePanel: HTMLElement;
   private readonly touchTractorBtns: HTMLElement;
+  private readonly touchAttachBtn: HTMLButtonElement;
   private readonly touchBucketBtn: HTMLButtonElement;
   private readonly touchPlowBtn: HTMLButtonElement;
   private readonly touchRideBtn: HTMLButtonElement;
   private readonly touchActBtn: HTMLButtonElement;
+  private readonly drillSeedPicker: HTMLElement;
+  private readonly drillSeedList: HTMLElement;
+  private readonly autoFenceBtn: HTMLButtonElement;
+  private drillPickerVisible = false;
+  private lastDrillSeedSig = '';
   private readonly animalInfoCard: HTMLElement;
   private readonly animalInfoName: HTMLElement;
   private readonly animalInfoStage: HTMLElement;
+  private readonly animalInfoFollowBadge: HTMLElement;
   private readonly animalInfoMeta: HTMLElement;
   private readonly animalInfoBarLabel: HTMLElement;
   private readonly animalInfoBarValue: HTMLElement;
   private readonly animalInfoBarFill: HTMLElement;
   private readonly animalInfoHint: HTMLElement;
+  private readonly animalPickupBtn: HTMLButtonElement;
+  private readonly animalFollowBtn: HTMLButtonElement;
   private readonly merchantGoldEl: HTMLElement;
   private readonly merchantLevelEl: HTMLElement;
   private readonly merchantListEl: HTMLElement;
@@ -147,8 +185,10 @@ export class Hud {
 
   private readonly produceCardMap = new Map<
     VegetableId,
-    { card: HTMLButtonElement; countEl: HTMLElement; seedEl: HTMLElement }
+    { card: HTMLButtonElement; nameEl: HTMLElement; countEl: HTMLElement; seedEl: HTMLElement }
   >();
+  private ownedTractors: TractorTierId[] = [];
+  private ownedAttachments: TractorAttachmentId[] = ['plow'];
 
   private toastTimer = 0;
   private selectedIndex = 0;
@@ -156,7 +196,7 @@ export class Hud {
   private craftOpen = false;
   private merchantOpen = false;
   private guideOpen = false;
-  private merchantTab: MerchantTab = 'seeds';
+  private merchantTab: MerchantTab = 'sell';
   private lastInventory: InventoryState | null = null;
 
   constructor(private readonly callbacks: HudCallbacks) {
@@ -202,18 +242,29 @@ export class Hud {
     this.merchantPanel = this.requireEl('merchant-panel');
     this.guidePanel = this.requireEl('guide-panel');
     this.touchTractorBtns = this.requireEl('touch-tractor-btns');
+    this.touchAttachBtn = this.requireEl('touch-attach-btn') as HTMLButtonElement;
     this.touchBucketBtn = this.requireEl('touch-bucket-btn') as HTMLButtonElement;
     this.touchPlowBtn = this.requireEl('touch-plow-btn') as HTMLButtonElement;
     this.touchRideBtn = this.requireEl('touch-ride-btn') as HTMLButtonElement;
     this.touchActBtn = this.requireEl('touch-act-btn') as HTMLButtonElement;
+    this.drillSeedPicker = this.requireEl('drill-seed-picker');
+    this.drillSeedList = this.requireEl('drill-seed-list');
+    this.autoFenceBtn = this.requireEl('auto-fence-btn') as HTMLButtonElement;
+    this.autoFenceBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onToggleAutoFence();
+    });
     this.animalInfoCard = this.requireEl('animal-info-card');
     this.animalInfoName = this.requireEl('animal-info-name');
     this.animalInfoStage = this.requireEl('animal-info-stage');
+    this.animalInfoFollowBadge = this.requireEl('animal-info-follow-badge');
     this.animalInfoMeta = this.requireEl('animal-info-meta');
     this.animalInfoBarLabel = this.requireEl('animal-info-bar-label');
     this.animalInfoBarValue = this.requireEl('animal-info-bar-value');
     this.animalInfoBarFill = this.requireEl('animal-info-bar-fill');
     this.animalInfoHint = this.requireEl('animal-info-hint');
+    this.animalPickupBtn = this.requireEl('animal-pickup-btn') as HTMLButtonElement;
+    this.animalFollowBtn = this.requireEl('animal-follow-btn') as HTMLButtonElement;
     this.merchantGoldEl = this.requireEl('merchant-gold');
     this.merchantLevelEl = this.requireEl('merchant-level');
     this.merchantListEl = this.requireEl('merchant-list');
@@ -266,6 +317,24 @@ export class Hud {
       event.stopPropagation();
       this.toggleGuide();
     });
+    this.requireEl('hud-lang-btn').addEventListener('click', (event) => {
+      event.stopPropagation();
+      toggleLang();
+    });
+    this.animalPickupBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onAnimalPickupToggle();
+    });
+    this.animalFollowBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onAnimalFollowToggle();
+    });
+    onLangChange(() => {
+      if (this.lastInventory) {
+        this.syncInventory(this.lastInventory);
+      }
+    });
+    applyDomTranslations();
     this.requireEl('guide-close-btn').addEventListener('click', (event) => {
       event.stopPropagation();
       this.setGuideOpen(false);
@@ -330,33 +399,47 @@ export class Hud {
     for (const veg of VEGETABLE_CATALOG) {
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = 'bag-veg-card';
-      card.title = `Select ${veg.name} seeds (Unlocks Lv.${veg.unlockLevel})`;
+      card.className = 'bag-cell bag-veg-cell';
+      card.title = t('bag.vegTooltip', {
+        name: tVeg(veg.id),
+        seeds: 0,
+        crops: 0,
+        lv: veg.unlockLevel,
+      });
 
-      const dot = document.createElement('span');
-      dot.className = 'veg-dot';
-      dot.style.background = veg.accentColor;
-
-      const name = document.createElement('span');
-      name.className = 'veg-name';
-      name.textContent = veg.name;
-
-      const seedEl = document.createElement('span');
-      seedEl.className = 'veg-seed';
-      seedEl.textContent = 's:0';
-
-      const countEl = document.createElement('strong');
-      countEl.className = 'veg-count';
+      const countEl = document.createElement('span');
+      countEl.className = 'bag-cell-badge bag-badge-crop is-zero';
       countEl.textContent = '0';
 
-      card.append(dot, name, seedEl, countEl);
+      const seedEl = document.createElement('span');
+      seedEl.className = 'bag-cell-badge bag-badge-seed is-zero';
+      seedEl.textContent = '0';
+
+      const icon = document.createElement('span');
+      icon.className = 'bag-cell-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.innerHTML =
+        `<svg viewBox="0 0 16 16" shape-rendering="crispEdges">` +
+        `<rect x="4" y="1" width="3" height="3" fill="#3d1d0c"/><rect x="9" y="1" width="3" height="3" fill="#3d1d0c"/><rect x="6" y="3" width="4" height="2" fill="#3d1d0c"/>` +
+        `<rect x="5" y="2" width="2" height="2" fill="#63c74d"/><rect x="9" y="2" width="2" height="2" fill="#63c74d"/><rect x="7" y="3" width="2" height="2" fill="#3e8948"/>` +
+        `<rect x="4" y="5" width="8" height="1" fill="#3d1d0c"/><rect x="3" y="6" width="10" height="6" fill="#3d1d0c"/><rect x="4" y="12" width="8" height="2" fill="#3d1d0c"/><rect x="6" y="14" width="4" height="1" fill="#3d1d0c"/>` +
+        `<rect x="4" y="6" width="8" height="6" fill="${veg.accentColor}"/><rect x="5" y="12" width="6" height="1" fill="${veg.accentColor}"/>` +
+        `<rect x="5" y="7" width="2" height="2" fill="rgba(255,255,255,0.48)"/>` +
+        `<rect x="9" y="10" width="2" height="2" fill="rgba(0,0,0,0.2)"/>` +
+        `</svg>`;
+
+      const name = document.createElement('span');
+      name.className = 'bag-cell-label';
+      name.textContent = tVeg(veg.id);
+
+      card.append(countEl, seedEl, icon, name);
       card.addEventListener('click', (event) => {
         event.stopPropagation();
         this.callbacks.onSelectSeed(veg.id);
       });
 
       this.bagProduceGrid.appendChild(card);
-      this.produceCardMap.set(veg.id, { card, countEl, seedEl });
+      this.produceCardMap.set(veg.id, { card, nameEl: name, countEl, seedEl });
     }
   }
 
@@ -432,19 +515,89 @@ export class Hud {
     this.setGuideOpen(false);
   }
 
-  setTractorTouchState(riding: boolean, bucketOn: boolean, plowOn: boolean): void {
+  setTractorTouchState(
+    riding: boolean,
+    bucketOn: boolean,
+    plowOn: boolean,
+    attachment: TractorAttachmentId = 'plow',
+  ): void {
     this.touchTractorBtns.classList.toggle('visible', riding);
-    this.touchActBtn.textContent = riding ? 'EXIT' : 'ACT';
-    this.touchBucketBtn.textContent = bucketOn ? 'Bucket ON' : 'Bucket OFF';
+    this.touchActBtn.textContent = riding ? t('touch.exit') : t('touch.act');
+    this.touchAttachBtn.textContent = t('touch.attach', { name: tAttachmentName(attachment) });
+    this.touchBucketBtn.textContent = bucketOn ? t('touch.bucketOn') : t('touch.bucketOff');
     this.touchBucketBtn.classList.toggle('on', bucketOn);
-    this.touchPlowBtn.textContent = plowOn ? 'Plow ON' : 'Plow OFF';
-    this.touchPlowBtn.classList.toggle('on', plowOn);
+    if (attachment === 'backhoe') {
+      this.touchPlowBtn.textContent = t('touch.digPond');
+      this.touchPlowBtn.classList.add('on');
+    } else {
+      this.touchPlowBtn.textContent = plowOn ? t('touch.plowOn') : t('touch.plowOff');
+      this.touchPlowBtn.classList.toggle('on', plowOn);
+    }
+
+    const showDrillPicker = riding && attachment === 'seeder';
+    if (showDrillPicker !== this.drillPickerVisible) {
+      this.drillPickerVisible = showDrillPicker;
+      this.drillSeedPicker.classList.toggle('visible', showDrillPicker);
+      if (showDrillPicker && this.lastInventory) {
+        this.renderDrillSeedPicker(this.lastInventory, true);
+      }
+    }
+  }
+
+  private renderDrillSeedPicker(inv: InventoryState, force = false): void {
+    if (!this.drillPickerVisible) return;
+    const owned = VEGETABLE_CATALOG.filter((veg) => (inv.seeds[veg.id] ?? 0) > 0);
+    const sig =
+      `${getLang()}|${inv.selectedSeed}|` +
+      owned.map((v) => `${v.id}:${inv.seeds[v.id] ?? 0}`).join(',');
+    if (!force && sig === this.lastDrillSeedSig) return;
+    this.lastDrillSeedSig = sig;
+
+    this.drillSeedList.innerHTML = '';
+    if (owned.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'drill-seed-empty';
+      empty.textContent = t('hud.drillNoSeeds');
+      this.drillSeedList.appendChild(empty);
+      return;
+    }
+
+    for (const veg of owned) {
+      const count = inv.seeds[veg.id] ?? 0;
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = `drill-seed-chip${veg.id === inv.selectedSeed ? ' active' : ''}`;
+      chip.innerHTML =
+        `<span class="drill-seed-swatch" style="background:${veg.accentColor}"></span>` +
+        `<span>${tVeg(veg.id)}</span>` +
+        `<span class="drill-seed-count">${count}</span>`;
+      chip.addEventListener('click', (event) => {
+        event.stopPropagation();
+        this.callbacks.onSelectSeed(veg.id);
+      });
+      this.drillSeedList.appendChild(chip);
+    }
+  }
+
+  setAutoFenceState(visible: boolean, active: boolean): void {
+    this.autoFenceBtn.classList.toggle('visible', visible);
+    this.autoFenceBtn.classList.toggle('active', active);
+    this.autoFenceBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    this.autoFenceBtn.textContent = active ? t('hud.autoFenceOn') : t('hud.autoFenceOff');
   }
 
   setAnimalRideTouchState(showRide: boolean, isRiding: boolean): void {
     this.touchRideBtn.classList.toggle('visible', showRide || isRiding);
     this.touchRideBtn.classList.toggle('dismount', isRiding);
-    this.touchRideBtn.textContent = isRiding ? 'DISMOUNT' : 'RIDE';
+    this.touchRideBtn.textContent = isRiding ? t('touch.dismount') : t('touch.ride');
+  }
+
+  setTractorOwnership(owned: TractorTierId[], attachments: TractorAttachmentId[]): void {
+    this.ownedTractors = [...owned];
+    this.ownedAttachments = [...attachments];
+    if (this.merchantOpen && this.lastInventory) {
+      this.renderMerchantList(this.lastInventory);
+    }
   }
 
   setAnimalInfo(info: AnimalInfoSnapshot | null): void {
@@ -457,28 +610,49 @@ export class Hud {
     this.animalInfoCard.classList.toggle('ride-ready', info.rideReady || info.isMounted);
 
     this.animalInfoName.textContent = info.name;
-    this.animalInfoStage.textContent = info.stageLabel;
+    this.animalInfoFollowBadge.textContent = t('animal.followingBadge');
+    this.animalInfoFollowBadge.classList.toggle('hidden', !info.isFollowing);
+    this.animalInfoStage.textContent =
+      info.stageKind === 'wild'
+        ? t('animal.stageWild')
+        : info.stageKind === 'baby'
+          ? t('animal.stageBaby')
+          : t('animal.stageAdult');
     this.animalInfoStage.className =
-      info.stageLabel === 'Wild'
+      info.stageKind === 'wild'
         ? 'pill-tag gold'
-        : info.stageLabel === 'Baby'
+        : info.stageKind === 'baby'
           ? 'pill-tag emerald'
           : 'pill-tag';
     this.animalInfoMeta.textContent = `${info.speciesName} · ${info.roleLabel}`;
 
     if (info.isWild) {
-      this.animalInfoBarLabel.textContent = 'Taming';
+      this.animalInfoBarLabel.textContent = t('animal.taming');
       this.animalInfoBarValue.textContent = `${info.tameProgress} / ${info.tameRequired}`;
       const pct = Math.max(0, Math.min(100, (info.tameProgress / Math.max(1, info.tameRequired)) * 100));
       this.animalInfoBarFill.style.width = `${pct}%`;
     } else {
-      this.animalInfoBarLabel.textContent = '♥ Friendliness';
+      this.animalInfoBarLabel.textContent = t('animal.friendliness');
       this.animalInfoBarValue.textContent = `${info.friendliness} / 100`;
       const pct = Math.max(0, Math.min(100, info.friendliness));
       this.animalInfoBarFill.style.width = `${pct}%`;
     }
 
     this.animalInfoHint.textContent = info.hint;
+
+    const showCarry = info.isCarried || info.canPickUp;
+    this.animalPickupBtn.classList.toggle('hidden', !showCarry);
+    this.animalPickupBtn.classList.toggle('active', info.isCarried);
+    this.animalPickupBtn.textContent = info.isCarried
+      ? t('animal.btnDrop')
+      : t('animal.btnPickup');
+
+    const showFollow = !info.isCarried && (info.isFollowing || info.canFollow);
+    this.animalFollowBtn.classList.toggle('hidden', !showFollow);
+    this.animalFollowBtn.classList.toggle('active', info.isFollowing);
+    this.animalFollowBtn.textContent = info.isFollowing
+      ? t('animal.btnStay')
+      : t('animal.btnFollow');
   }
 
   private setupTouchControls(): void {
@@ -545,6 +719,12 @@ export class Hud {
       this.callbacks.onTouchToggleBucket();
     });
 
+    this.touchAttachBtn.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.callbacks.onTouchCycleAttachment();
+    });
+
     this.touchPlowBtn.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -593,13 +773,24 @@ export class Hud {
       totalCrops += count;
       const entry = this.produceCardMap.get(veg.id);
       if (entry) {
+        const vegLabel = tVeg(veg.id);
+        entry.nameEl.textContent = vegLabel;
         entry.countEl.textContent = String(count);
-        entry.seedEl.textContent = `s:${seedCount}`;
+        entry.countEl.classList.toggle('is-zero', count <= 0);
+        entry.seedEl.textContent = String(seedCount);
+        entry.seedEl.classList.toggle('is-zero', seedCount <= 0);
         entry.card.classList.toggle('selected', veg.id === inv.selectedSeed);
+        entry.card.classList.toggle('is-empty', count <= 0 && seedCount <= 0);
+        entry.card.title = t('bag.vegTooltip', {
+          name: vegLabel,
+          seeds: seedCount,
+          crops: count,
+          lv: veg.unlockLevel,
+        });
       }
     }
 
-    this.dayBadge.textContent = `Day ${inv.day}`;
+    this.dayBadge.textContent = t('hud.day', { day: inv.day });
     this.levelBadge.textContent = `Lv.${lvl.level}`;
     this.xpFill.style.width = `${Math.round(lvl.progress * 100)}%`;
     this.merchantBadge.classList.toggle('visible', inv.merchantHere);
@@ -610,8 +801,9 @@ export class Hud {
     this.cropsEl.textContent = String(totalCrops);
     this.fishEl.textContent = String(inv.fish);
 
-    this.hotbarSeedLabel.textContent = VEGETABLE_BY_ID[inv.selectedSeed].name;
+    this.hotbarSeedLabel.textContent = tVeg(inv.selectedSeed);
     this.hotbarSeedCount.textContent = String(inv.seeds[inv.selectedSeed] ?? 0);
+    this.renderDrillSeedPicker(inv);
     this.hotbarWaterBadge.textContent = `${inv.waterLevel}/${inv.maxWater}`;
     this.hotbarFenceBadge.textContent = String(inv.fences);
     this.hotbarShedBadge.textContent = String(inv.sheds);
@@ -624,6 +816,14 @@ export class Hud {
     this.bagFencesEl.textContent = String(inv.fences);
     this.bagShedsEl.textContent = String(inv.sheds);
     this.bagPaversEl.textContent = String(inv.pavers);
+
+    this.bagGoldEl.closest('.bag-cell')?.classList.toggle('is-empty', inv.gold <= 0);
+    this.bagWoodEl.closest('.bag-cell')?.classList.toggle('is-empty', inv.wood <= 0);
+    this.bagStoneEl.closest('.bag-cell')?.classList.toggle('is-empty', inv.stone <= 0);
+    this.bagFishEl.closest('.bag-cell')?.classList.toggle('is-empty', inv.fish <= 0);
+    this.bagPlaceFenceBtn.classList.toggle('is-empty', inv.fences <= 0);
+    this.bagPlaceShedBtn.classList.toggle('is-empty', inv.sheds <= 0);
+    this.bagPlacePaverBtn.classList.toggle('is-empty', inv.pavers <= 0);
 
     this.craftWoodEl.textContent = String(inv.wood);
     this.craftStoneEl.textContent = String(inv.stone);
@@ -641,8 +841,17 @@ export class Hud {
     this.bagPlacePaverBtn.disabled = inv.pavers <= 0;
 
     this.merchantGoldEl.textContent = `${inv.gold}G`;
-    this.merchantLevelEl.textContent = `Farm Lv.${lvl.level}`;
-    this.sellProduceBtn.disabled = totalCrops === 0 && inv.fish === 0;
+    this.merchantLevelEl.textContent = t('merchant.farmLv', { lv: lvl.level });
+    let sellTotalGold = inv.fish * FISH_SELL_PRICE;
+    for (const veg of VEGETABLE_CATALOG) {
+      sellTotalGold += (inv.produce[veg.id] ?? 0) * veg.sellPrice;
+    }
+    const sellTotalXp = computeSellXp(sellTotalGold);
+    this.sellProduceBtn.disabled = sellTotalGold === 0;
+    this.sellProduceBtn.textContent =
+      sellTotalGold > 0
+        ? t('merchant.sellAllWithTotals', { gold: sellTotalGold, xp: sellTotalXp })
+        : t('merchant.sellAll');
 
     if (this.merchantOpen) {
       this.renderMerchantList(inv);
@@ -653,6 +862,69 @@ export class Hud {
     const farmLevel = computeFarmLevel(inv.farmXp).level;
     this.merchantListEl.innerHTML = '';
 
+    if (this.merchantTab === 'sell') {
+      let hasItems = false;
+      for (const veg of VEGETABLE_CATALOG) {
+        const qty = inv.produce[veg.id] ?? 0;
+        if (qty <= 0) continue;
+        hasItems = true;
+        const totalGold = qty * veg.sellPrice;
+        const totalXp = computeSellXp(totalGold);
+
+        const row = document.createElement('div');
+        row.className = 'shop-row';
+
+        const info = document.createElement('div');
+        info.className = 'shop-info';
+        info.innerHTML = `<strong>${tVeg(veg.id)}</strong><span>${t('merchant.sellRowMeta', { qty, unit: veg.sellPrice, gold: totalGold, xp: totalXp })}</span>`;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'action-btn';
+        btn.textContent = t('merchant.sellBtn', { gold: totalGold });
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.callbacks.onSellProduceItem('veg', veg.id);
+        });
+
+        row.append(info, btn);
+        this.merchantListEl.appendChild(row);
+      }
+
+      if (inv.fish > 0) {
+        hasItems = true;
+        const totalGold = inv.fish * FISH_SELL_PRICE;
+        const totalXp = computeSellXp(totalGold);
+
+        const row = document.createElement('div');
+        row.className = 'shop-row';
+
+        const info = document.createElement('div');
+        info.className = 'shop-info';
+        info.innerHTML = `<strong>${t('merchant.fishName')}</strong><span>${t('merchant.sellRowMeta', { qty: inv.fish, unit: FISH_SELL_PRICE, gold: totalGold, xp: totalXp })}</span>`;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'action-btn';
+        btn.textContent = t('merchant.sellBtn', { gold: totalGold });
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.callbacks.onSellProduceItem('fish');
+        });
+
+        row.append(info, btn);
+        this.merchantListEl.appendChild(row);
+      }
+
+      if (!hasItems) {
+        const empty = document.createElement('div');
+        empty.className = 'shop-row locked';
+        empty.innerHTML = `<div class="shop-info"><span>${t('merchant.sellEmpty')}</span></div>`;
+        this.merchantListEl.appendChild(empty);
+      }
+      return;
+    }
+
     if (this.merchantTab === 'seeds') {
       for (const veg of VEGETABLE_CATALOG) {
         const locked = farmLevel < veg.unlockLevel;
@@ -661,16 +933,16 @@ export class Hud {
 
         const info = document.createElement('div');
         info.className = 'shop-info';
-        info.innerHTML = `<strong>${veg.name} Seeds (&times;${veg.seedPackQty})</strong><span>Owned: ${inv.seeds[veg.id] ?? 0} &middot; Sells for ${veg.sellPrice}G/crop</span>`;
+        info.innerHTML = `<strong>${t('merchant.seedsRowTitle', { veg: tVeg(veg.id), qty: veg.seedPackQty })}</strong><span>${t('merchant.seedsRowMeta', { owned: inv.seeds[veg.id] ?? 0, price: veg.sellPrice })}</span>`;
 
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'action-btn';
         if (locked) {
-          btn.textContent = `Lv.${veg.unlockLevel}`;
+          btn.textContent = t('merchant.requiresLv', { lv: veg.unlockLevel });
           btn.disabled = true;
         } else {
-          btn.textContent = `Buy ${veg.seedPackPrice}G`;
+          btn.textContent = t('merchant.buy', { price: veg.seedPackPrice });
           btn.disabled = inv.gold < veg.seedPackPrice;
           btn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -692,7 +964,7 @@ export class Hud {
 
         const info = document.createElement('div');
         info.className = 'shop-info';
-        info.innerHTML = `<strong>${spec.name}</strong><span>+${spec.dailyYieldGold}G/day &middot; ${spec.femaleLabel} ♀ / ${spec.maleLabel} ♂</span>`;
+        info.innerHTML = `<strong>${tAnimalSpecies(spec.id)}</strong><span>${t('merchant.animalRowMeta', { gold: spec.dailyYieldGold, female: tAnimalGenderLabel(spec.id, 'female'), male: tAnimalGenderLabel(spec.id, 'male') })}</span>`;
 
         const actions = document.createElement('div');
         actions.className = 'recipe-actions';
@@ -701,15 +973,14 @@ export class Hud {
           const lockBtn = document.createElement('button');
           lockBtn.type = 'button';
           lockBtn.className = 'action-btn';
-          lockBtn.textContent = `Unlocks Lv.${spec.unlockLevel}`;
+          lockBtn.textContent = t('merchant.requiresLv', { lv: spec.unlockLevel });
           lockBtn.disabled = true;
           actions.appendChild(lockBtn);
         } else {
           const btnF = document.createElement('button');
           btnF.type = 'button';
           btnF.className = 'action-btn';
-          btnF.textContent = `♀ ${spec.price}G`;
-          btnF.title = `Buy ${spec.femaleLabel} (Female)`;
+          btnF.textContent = t('merchant.buyFemale', { price: spec.price });
           btnF.disabled = inv.gold < spec.price;
           btnF.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -719,8 +990,7 @@ export class Hud {
           const btnM = document.createElement('button');
           btnM.type = 'button';
           btnM.className = 'action-btn';
-          btnM.textContent = `♂ ${spec.price}G`;
-          btnM.title = `Buy ${spec.maleLabel} (Male)`;
+          btnM.textContent = t('merchant.buyMale', { price: spec.price });
           btnM.disabled = inv.gold < spec.price;
           btnM.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -736,6 +1006,84 @@ export class Hud {
       return;
     }
 
+    if (this.merchantTab === 'tractors') {
+      for (const tier of TRACTOR_CATALOG) {
+        const owned = this.ownedTractors.includes(tier.id);
+        const locked = !owned && farmLevel < tier.unlockLevel;
+        const row = document.createElement('div');
+        row.className = `shop-row${locked ? ' locked' : ''}`;
+
+        const power = tier.canFellTrees
+          ? t('merchant.tractorPower3')
+          : tier.canCrushRocks
+            ? t('merchant.tractorPower2')
+            : t('merchant.tractorPower1');
+
+        const info = document.createElement('div');
+        info.className = 'shop-info';
+        info.innerHTML = `<strong>${tTractorName(tier.id)}</strong><span>${t('merchant.tractorMeta', { tier: tier.tier, speed: tier.maxSpeed.toFixed(1), rows: tier.plowRows, power })}</span>`;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'action-btn';
+        if (owned) {
+          btn.textContent = t('merchant.tractorOwned');
+          btn.disabled = true;
+        } else if (locked) {
+          btn.textContent = t('merchant.requiresLv', { lv: tier.unlockLevel });
+          btn.disabled = true;
+        } else {
+          btn.textContent = t('merchant.buy', { price: tier.price });
+          btn.disabled = inv.gold < tier.price;
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.callbacks.onBuyOrEquipTractor(tier.id);
+          });
+        }
+
+        row.append(info, btn);
+        this.merchantListEl.appendChild(row);
+      }
+
+      const divider = document.createElement('div');
+      divider.className = 'shop-section-divider';
+      divider.textContent = t('merchant.attachmentsHeader');
+      this.merchantListEl.appendChild(divider);
+
+      for (const attach of ATTACHMENT_CATALOG) {
+        const owned = this.ownedAttachments.includes(attach.id);
+        const locked = !owned && farmLevel < attach.unlockLevel;
+        const row = document.createElement('div');
+        row.className = `shop-row${locked ? ' locked' : ''}`;
+
+        const info = document.createElement('div');
+        info.className = 'shop-info';
+        info.innerHTML = `<strong>${tAttachmentName(attach.id)}</strong><span>${t(`merchant.attachDesc.${attach.id}`)}</span>`;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'action-btn';
+        if (owned) {
+          btn.textContent = t('merchant.attachOwned');
+          btn.disabled = true;
+        } else if (locked) {
+          btn.textContent = t('merchant.requiresLv', { lv: attach.unlockLevel });
+          btn.disabled = true;
+        } else {
+          btn.textContent = t('merchant.buy', { price: attach.price });
+          btn.disabled = inv.gold < attach.price;
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.callbacks.onBuyAttachment(attach.id);
+          });
+        }
+
+        row.append(info, btn);
+        this.merchantListEl.appendChild(row);
+      }
+      return;
+    }
+
     for (const fish of FISH_CATALOG) {
       const locked = farmLevel < fish.unlockLevel;
       const row = document.createElement('div');
@@ -743,16 +1091,16 @@ export class Hud {
 
       const info = document.createElement('div');
       info.className = 'shop-info';
-      info.innerHTML = `<strong>${fish.name} (Pond Stock)</strong><span>Adds swimming fish to pond &middot; +${fish.dailyYieldGold}G/day</span>`;
+      info.innerHTML = `<strong>${tFish(fish.id)}</strong><span>${t('merchant.fishRowMeta', { gold: fish.dailyYieldGold })}</span>`;
 
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'action-btn';
       if (locked) {
-        btn.textContent = `Lv.${fish.unlockLevel}`;
+        btn.textContent = t('merchant.requiresLv', { lv: fish.unlockLevel });
         btn.disabled = true;
       } else {
-        btn.textContent = `Stock ${fish.price}G`;
+        btn.textContent = t('merchant.stock', { price: fish.price });
         btn.disabled = inv.gold < fish.price;
         btn.addEventListener('click', (e) => {
           e.stopPropagation();

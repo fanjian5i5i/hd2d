@@ -1,4 +1,5 @@
 import type { FacingDirection } from '../entities/Farmer';
+import { onLangChange, t, tCardinal } from '../i18n/translations';
 import type { FarmWorld, MinimapTerrainKind } from '../world/FarmWorld';
 
 export interface MinimapState {
@@ -7,6 +8,7 @@ export interface MinimapState {
   facing: FacingDirection;
   tractorX: number;
   tractorZ: number;
+  tractors?: Array<{ x: number; z: number; label: string; driving: boolean }>;
   ridingTractor: boolean;
   ridingAnimal?: boolean;
   tractorYaw: number;
@@ -50,7 +52,9 @@ export class Minimap {
   private readonly centerHomeBtn: HTMLButtonElement;
 
   private readonly size = 128;
-  private readonly worldSize = 360;
+  private worldWidth = 360;
+  private worldHeight = 360;
+  private worldDpr = 1;
   private readonly viewRadius = 42;
   private expanded = false;
   private centerMode: 'player' | 'home' = 'player';
@@ -102,17 +106,15 @@ export class Minimap {
 
     this.overlayEl = overlayEl;
     this.worldCanvas = worldCanvas;
-    this.worldCanvas.width = this.worldSize;
-    this.worldCanvas.height = this.worldSize;
     const worldCtx = worldCanvas.getContext('2d');
     if (!worldCtx) {
       throw new Error('Could not acquire 2D canvas context for world map');
     }
-    worldCtx.imageSmoothingEnabled = false;
     this.worldCtx = worldCtx;
     this.worldStatusEl = worldStatusEl;
     this.centerPlayerBtn = centerPlayerBtn;
     this.centerHomeBtn = centerHomeBtn;
+    this.syncWorldCanvasSize();
 
     // Click/tap minimap to open expanded world map
     this.container.addEventListener('click', (event) => {
@@ -158,6 +160,56 @@ export class Minimap {
       this.zoomIndex = Math.min(WORLD_MAP_ZOOM_RADII.length - 1, this.zoomIndex + 1);
       this.renderExpandedIfReady();
     });
+
+    onLangChange(() => {
+      if (this.lastWorld && this.lastState) {
+        this.renderCompact(this.lastWorld, this.lastState);
+        if (this.expanded) this.renderExpanded(this.lastWorld, this.lastState);
+      }
+    });
+
+    const handleResize = (): void => {
+      if (!this.expanded) return;
+      if (this.syncWorldCanvasSize()) {
+        this.renderExpandedIfReady();
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', () => {
+      setTimeout(handleResize, 60);
+    });
+    if (typeof ResizeObserver !== 'undefined' && this.worldCanvas.parentElement) {
+      const ro = new ResizeObserver(() => handleResize());
+      ro.observe(this.worldCanvas.parentElement);
+    }
+  }
+
+  private syncWorldCanvasSize(): boolean {
+    const host = this.worldCanvas.parentElement;
+    const rect = host ? host.getBoundingClientRect() : this.worldCanvas.getBoundingClientRect();
+    const cssW = Math.max(120, Math.floor(rect.width));
+    const cssH = Math.max(120, Math.floor(rect.height));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const backingW = Math.max(1, Math.round(cssW * dpr));
+    const backingH = Math.max(1, Math.round(cssH * dpr));
+
+    const changed =
+      this.worldCanvas.width !== backingW ||
+      this.worldCanvas.height !== backingH ||
+      this.worldWidth !== cssW ||
+      this.worldHeight !== cssH ||
+      this.worldDpr !== dpr;
+
+    if (changed) {
+      this.worldWidth = cssW;
+      this.worldHeight = cssH;
+      this.worldDpr = dpr;
+      this.worldCanvas.width = backingW;
+      this.worldCanvas.height = backingH;
+    }
+    this.worldCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.worldCtx.imageSmoothingEnabled = false;
+    return changed;
   }
 
   private setCenterMode(mode: 'player' | 'home'): void {
@@ -175,7 +227,13 @@ export class Minimap {
     this.expanded = open;
     this.overlayEl.classList.toggle('visible', open);
     if (open) {
+      this.syncWorldCanvasSize();
       this.renderExpandedIfReady();
+      requestAnimationFrame(() => {
+        if (!this.expanded) return;
+        this.syncWorldCanvasSize();
+        this.renderExpandedIfReady();
+      });
     }
   }
 
@@ -265,9 +323,13 @@ export class Minimap {
       ctx.fillRect(Math.floor(sx - 1), Math.floor(sy - 1), 3, 3);
     }
 
-    if (!state.ridingTractor) {
-      const tx = half + (state.tractorX - state.playerX) * scale;
-      const ty = half + (state.tractorZ - state.playerZ) * scale;
+    const tractorList = state.tractors ?? [
+      { x: state.tractorX, z: state.tractorZ, label: t('map.labelTractor'), driving: state.ridingTractor },
+    ];
+    for (const tr of tractorList) {
+      if (tr.driving) continue;
+      const tx = half + (tr.x - state.playerX) * scale;
+      const ty = half + (tr.z - state.playerZ) * scale;
       if (tx >= 3 && tx <= size - 3 && ty >= 3 && ty <= size - 3) {
         ctx.fillStyle = '#24170e';
         ctx.fillRect(Math.floor(tx - 3), Math.floor(ty - 3), 6, 6);
@@ -305,32 +367,37 @@ export class Minimap {
     ctx.strokeRect(1, 1, size - 2, size - 2);
 
     if (distHome < 14) {
-      this.distanceEl.textContent = 'Base Farm';
+      this.distanceEl.textContent = t('map.baseFarm');
     } else {
-      const dir = this.formatCardinal(dxHome, dzHome);
-      this.distanceEl.textContent = `Home ${Math.round(distHome)}m ${dir}`;
+      const dir = tCardinal(this.formatCardinal(dxHome, dzHome));
+      this.distanceEl.textContent = t('map.homeDist', { dist: Math.round(distHome), dir });
     }
   }
 
   private renderExpanded(world: FarmWorld, state: MinimapState): void {
+    this.syncWorldCanvasSize();
     const ctx = this.worldCtx;
-    const size = this.worldSize;
-    const half = size * 0.5;
+    const width = this.worldWidth;
+    const height = this.worldHeight;
+    const halfW = width * 0.5;
+    const halfH = height * 0.5;
     const radius = WORLD_MAP_ZOOM_RADII[this.zoomIndex] ?? 100;
-    const scale = size / (radius * 2);
+    const scale = Math.min(width, height) / (radius * 2);
+    const halfWorldX = halfW / scale;
+    const halfWorldZ = halfH / scale;
 
     const centerX = this.centerMode === 'home' ? state.baseFarmX : state.playerX;
     const centerZ = this.centerMode === 'home' ? state.baseFarmZ : state.playerZ;
 
-    const toScreenX = (wx: number) => half + (wx - centerX) * scale;
-    const toScreenY = (wz: number) => half + (wz - centerZ) * scale;
+    const toScreenX = (wx: number) => halfW + (wx - centerX) * scale;
+    const toScreenY = (wz: number) => halfH + (wz - centerZ) * scale;
 
-    // 1. Wide terrain overview (4px crisp grid)
-    const stepPx = 4;
-    for (let py = 0; py < size; py += stepPx) {
-      const wz = centerZ + (py + stepPx * 0.5 - half) / scale;
-      for (let px = 0; px < size; px += stepPx) {
-        const wx = centerX + (px + stepPx * 0.5 - half) / scale;
+    // 1. Wide terrain overview (adaptive crisp cell size for smooth 90%-viewport rendering)
+    const stepPx = Math.max(4, Math.round(Math.max(width, height) / 140));
+    for (let py = 0; py < height; py += stepPx) {
+      const wz = centerZ + (py + stepPx * 0.5 - halfH) / scale;
+      for (let px = 0; px < width; px += stepPx) {
+        const wx = centerX + (px + stepPx * 0.5 - halfW) / scale;
         const kind = world.sampleMinimapTerrain(wx, wz);
         ctx.fillStyle = TERRAIN_COLORS[kind];
         ctx.fillRect(px, py, stepPx, stepPx);
@@ -338,23 +405,23 @@ export class Minimap {
     }
 
     // Subtle coordinate grid lines
-    ctx.strokeStyle = 'rgba(20, 15, 10, 0.14)';
+    ctx.strokeStyle = 'rgba(20, 15, 10, 0.16)';
     ctx.lineWidth = 1;
     const gridWorld = 32;
-    const firstGX = Math.floor((centerX - radius) / gridWorld) * gridWorld;
-    for (let gx = firstGX; gx <= centerX + radius; gx += gridWorld) {
+    const firstGX = Math.floor((centerX - halfWorldX) / gridWorld) * gridWorld;
+    for (let gx = firstGX; gx <= centerX + halfWorldX; gx += gridWorld) {
       const sx = Math.round(toScreenX(gx)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(sx, 0);
-      ctx.lineTo(sx, size);
+      ctx.lineTo(sx, height);
       ctx.stroke();
     }
-    const firstGZ = Math.floor((centerZ - radius) / gridWorld) * gridWorld;
-    for (let gz = firstGZ; gz <= centerZ + radius; gz += gridWorld) {
+    const firstGZ = Math.floor((centerZ - halfWorldZ) / gridWorld) * gridWorld;
+    for (let gz = firstGZ; gz <= centerZ + halfWorldZ; gz += gridWorld) {
       const sy = Math.round(toScreenY(gz)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(0, sy);
-      ctx.lineTo(size, sy);
+      ctx.lineTo(width, sy);
       ctx.stroke();
     }
 
@@ -362,7 +429,7 @@ export class Minimap {
     for (const tile of world.getFarmlandTilesForMinimap()) {
       const sx = toScreenX(tile.x);
       const sy = toScreenY(tile.z);
-      if (sx < -3 || sx > size + 3 || sy < -3 || sy > size + 3) continue;
+      if (sx < -3 || sx > width + 3 || sy < -3 || sy > height + 3) continue;
       ctx.fillStyle = tile.hasCrop ? '#8ee05e' : '#7a4d28';
       ctx.fillRect(Math.floor(sx - 1), Math.floor(sy - 1), 3, 3);
     }
@@ -371,7 +438,7 @@ export class Minimap {
     for (const p of world.getPlacedPaversForMinimap()) {
       const sx = toScreenX(p.x);
       const sy = toScreenY(p.z);
-      if (sx < -3 || sx > size + 3 || sy < -3 || sy > size + 3) continue;
+      if (sx < -3 || sx > width + 3 || sy < -3 || sy > height + 3) continue;
       ctx.fillRect(Math.floor(sx - 1), Math.floor(sy - 1), 3, 3);
     }
 
@@ -382,7 +449,7 @@ export class Minimap {
     for (const t of res.trees) {
       const sx = toScreenX(t.x);
       const sy = toScreenY(t.z);
-      if (sx < 4 || sx > size - 4 || sy < 4 || sy > size - 4) continue;
+      if (sx < 4 || sx > width - 4 || sy < 4 || sy > height - 4) continue;
       ctx.fillStyle = '#143318';
       ctx.beginPath();
       ctx.moveTo(sx, sy - 4);
@@ -403,7 +470,7 @@ export class Minimap {
     for (const f of res.flora) {
       const sx = toScreenX(f.x);
       const sy = toScreenY(f.z);
-      if (sx < 3 || sx > size - 3 || sy < 3 || sy > size - 3) continue;
+      if (sx < 3 || sx > width - 3 || sy < 3 || sy > height - 3) continue;
       ctx.fillStyle = '#243012';
       ctx.fillRect(Math.floor(sx - 2), Math.floor(sy - 2), 4, 4);
       ctx.fillStyle = '#d4e852';
@@ -414,7 +481,7 @@ export class Minimap {
     for (const r of res.rocks) {
       const sx = toScreenX(r.x);
       const sy = toScreenY(r.z);
-      if (sx < 4 || sx > size - 4 || sy < 4 || sy > size - 4) continue;
+      if (sx < 4 || sx > width - 4 || sy < 4 || sy > height - 4) continue;
       ctx.fillStyle = '#222830';
       ctx.beginPath();
       ctx.moveTo(sx, sy - 3.5);
@@ -437,7 +504,7 @@ export class Minimap {
     for (const lake of res.lakes) {
       const sx = toScreenX(lake.x);
       const sy = toScreenY(lake.z);
-      if (sx < 8 || sx > size - 8 || sy < 8 || sy > size - 8) continue;
+      if (sx < 8 || sx > width - 8 || sy < 8 || sy > height - 8) continue;
       this.drawFishMarker(ctx, Math.round(sx), Math.round(sy));
     }
 
@@ -445,7 +512,7 @@ export class Minimap {
     for (const shed of res.sheds) {
       const sx = toScreenX(shed.x);
       const sy = toScreenY(shed.z);
-      if (sx < 5 || sx > size - 5 || sy < 5 || sy > size - 5) continue;
+      if (sx < 5 || sx > width - 5 || sy < 5 || sy > height - 5) continue;
       ctx.fillStyle = '#24170e';
       ctx.fillRect(Math.floor(sx - 4), Math.floor(sy - 4), 8, 8);
       ctx.fillStyle = '#b56c3c';
@@ -456,7 +523,7 @@ export class Minimap {
     for (const a of state.farmAnimals) {
       const sx = toScreenX(a.x);
       const sy = toScreenY(a.z);
-      if (sx < 3 || sx > size - 3 || sy < 3 || sy > size - 3) continue;
+      if (sx < 3 || sx > width - 3 || sy < 3 || sy > height - 3) continue;
       ctx.fillStyle = '#24170e';
       ctx.fillRect(Math.floor(sx - 2), Math.floor(sy - 2), 4, 4);
       ctx.fillStyle = '#fff3d4';
@@ -467,7 +534,7 @@ export class Minimap {
     for (const w of state.wildAnimals) {
       const sx = toScreenX(w.x);
       const sy = toScreenY(w.z);
-      if (sx < 4 || sx > size - 4 || sy < 4 || sy > size - 4) continue;
+      if (sx < 4 || sx > width - 4 || sy < 4 || sy > height - 4) continue;
       ctx.fillStyle = '#24170e';
       ctx.beginPath();
       ctx.arc(sx, sy, 3.8, 0, Math.PI * 2);
@@ -482,33 +549,45 @@ export class Minimap {
     const homeSx = toScreenX(state.baseFarmX);
     const homeSy = toScreenY(state.baseFarmZ);
     const pad = 16;
-    if (homeSx >= pad && homeSx <= size - pad && homeSy >= pad && homeSy <= size - pad) {
+    if (homeSx >= pad && homeSx <= width - pad && homeSy >= pad && homeSy <= height - pad) {
       this.drawHouseIcon(ctx, Math.round(homeSx), Math.round(homeSy));
-      this.drawMapLabel(ctx, 'Home', Math.round(homeSx), Math.round(homeSy) + 14, '#ffe59c');
+      this.drawMapLabel(ctx, t('map.labelHome'), Math.round(homeSx), Math.round(homeSy) + 14, '#ffe59c');
     } else {
       const angle = Math.atan2(state.baseFarmZ - centerZ, state.baseFarmX - centerX);
-      const ex = half + Math.cos(angle) * (half - 14);
-      const ey = half + Math.sin(angle) * (half - 14);
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const maxX = halfW - 14;
+      const maxY = halfH - 14;
+      const tx = Math.abs(cos) > 1e-4 ? maxX / Math.abs(cos) : Infinity;
+      const ty = Math.abs(sin) > 1e-4 ? maxY / Math.abs(sin) : Infinity;
+      const dist = Math.min(tx, ty);
+      const ex = halfW + cos * dist;
+      const ey = halfH + sin * dist;
       this.drawEdgeHomeArrow(ctx, ex, ey, angle);
     }
 
-    // Tractor marker + label
-    const tractorSx = toScreenX(state.tractorX);
-    const tractorSy = toScreenY(state.tractorZ);
-    if (
-      !state.ridingTractor &&
-      tractorSx >= pad &&
-      tractorSx <= size - pad &&
-      tractorSy >= pad &&
-      tractorSy <= size - pad
-    ) {
-      ctx.fillStyle = '#24170e';
-      ctx.fillRect(Math.round(tractorSx) - 5, Math.round(tractorSy) - 4, 10, 8);
-      ctx.fillStyle = '#e64232';
-      ctx.fillRect(Math.round(tractorSx) - 4, Math.round(tractorSy) - 3, 8, 6);
-      ctx.fillStyle = '#ffd978';
-      ctx.fillRect(Math.round(tractorSx) - 1, Math.round(tractorSy) - 2, 2, 2);
-      this.drawMapLabel(ctx, 'Tractor', Math.round(tractorSx), Math.round(tractorSy) + 12, '#ffaba1');
+    // All owned tractor markers + labels
+    const worldTractors = state.tractors ?? [
+      { x: state.tractorX, z: state.tractorZ, label: t('map.labelTractor'), driving: state.ridingTractor },
+    ];
+    for (const tr of worldTractors) {
+      if (tr.driving) continue;
+      const tractorSx = toScreenX(tr.x);
+      const tractorSy = toScreenY(tr.z);
+      if (
+        tractorSx >= pad &&
+        tractorSx <= width - pad &&
+        tractorSy >= pad &&
+        tractorSy <= height - pad
+      ) {
+        ctx.fillStyle = '#24170e';
+        ctx.fillRect(Math.round(tractorSx) - 5, Math.round(tractorSy) - 4, 10, 8);
+        ctx.fillStyle = '#e64232';
+        ctx.fillRect(Math.round(tractorSx) - 4, Math.round(tractorSy) - 3, 8, 6);
+        ctx.fillStyle = '#ffd978';
+        ctx.fillRect(Math.round(tractorSx) - 1, Math.round(tractorSy) - 2, 2, 2);
+        this.drawMapLabel(ctx, tr.label, Math.round(tractorSx), Math.round(tractorSy) + 12, '#ffaba1');
+      }
     }
 
     // Player live arrow
@@ -517,7 +596,7 @@ export class Minimap {
     const playerAngle = state.ridingTractor
       ? Math.atan2(Math.cos(state.tractorYaw), Math.sin(state.tractorYaw))
       : FACING_ANGLES[state.facing];
-    if (playerSx >= 10 && playerSx <= size - 10 && playerSy >= 10 && playerSy <= size - 10) {
+    if (playerSx >= 10 && playerSx <= width - 10 && playerSy >= 10 && playerSy <= height - 10) {
       this.drawPlayerArrow(
         ctx,
         playerSx,
@@ -526,7 +605,7 @@ export class Minimap {
         state.ridingTractor,
         Boolean(state.ridingAnimal),
       );
-      this.drawMapLabel(ctx, 'You', Math.round(playerSx), Math.round(playerSy) - 10, '#ffffff');
+      this.drawMapLabel(ctx, t('map.labelYou'), Math.round(playerSx), Math.round(playerSy) - 10, '#ffffff');
     }
 
     // Update status strip with distances & directions
@@ -535,19 +614,32 @@ export class Minimap {
     const distHome = Math.hypot(dxHome, dzHome);
     const homeStr =
       distHome < 14
-        ? 'Home: At Base Farm'
-        : `Home: ${Math.round(distHome)}m ${this.formatCardinal(dxHome, dzHome)}`;
+        ? t('map.statusHomeAt')
+        : t('map.statusHomeDist', {
+            dist: Math.round(distHome),
+            dir: tCardinal(this.formatCardinal(dxHome, dzHome)),
+          });
 
     const dxTr = state.tractorX - state.playerX;
     const dzTr = state.tractorZ - state.playerZ;
     const distTr = Math.hypot(dxTr, dzTr);
-    const trStr = state.ridingTractor
-      ? 'Tractor: Driving'
-      : distTr < 8
-        ? 'Tractor: Nearby'
-        : `Tractor: ${Math.round(distTr)}m ${this.formatCardinal(dxTr, dzTr)}`;
+    const trStr =
+      worldTractors.length === 0
+        ? t('map.statusTractorNone')
+        : state.ridingTractor
+          ? t('map.statusTractorDriving')
+          : distTr < 8
+            ? t('map.statusTractorNear')
+            : t('map.statusTractorDist', {
+                dist: Math.round(distTr),
+                dir: tCardinal(this.formatCardinal(dxTr, dzTr)),
+              });
 
-    this.worldStatusEl.textContent = `${homeStr} · ${trStr} · View ±${radius}m`;
+    this.worldStatusEl.textContent = t('map.statusLine', {
+      home: homeStr,
+      tractor: trStr,
+      radius,
+    });
   }
 
   private drawFishMarker(ctx: CanvasRenderingContext2D, x: number, y: number): void {

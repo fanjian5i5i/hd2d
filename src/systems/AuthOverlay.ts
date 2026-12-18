@@ -1,5 +1,6 @@
 import { createFarmerPreviewDataUrl } from '../assets/PixelTextures';
 import type { PlayerGender, SaveData, UserProfile } from '../game/SaveState';
+import { onLangChange, t, toggleLang } from '../i18n/translations';
 import {
   fetchCurrentSession,
   loginAccount,
@@ -57,6 +58,16 @@ export class AuthOverlay {
     this.maleBtn.addEventListener('click', () => this.setGender('male'));
     this.femaleBtn.addEventListener('click', () => this.setGender('female'));
 
+    const langBtn = document.getElementById('auth-lang-btn');
+    langBtn?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleLang();
+    });
+    onLangChange(() => {
+      this.setMode(this.mode);
+    });
+
     this.form.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.handleSubmit();
@@ -106,7 +117,7 @@ export class AuthOverlay {
     this.passwordInput.autocomplete =
       mode === 'register' ? 'new-password' : 'current-password';
     this.submitBtn.textContent =
-      mode === 'register' ? 'Create Account & Start Farming' : 'Enter Farm';
+      mode === 'register' ? t('auth.submitRegister') : t('auth.submitLogin');
     this.errorEl.textContent = '';
   }
 
@@ -125,11 +136,11 @@ export class AuthOverlay {
     const farmName = this.farmNameInput.value.trim() || 'Meadowvale Farm';
 
     if (username.length < 2) {
-      this.errorEl.textContent = 'Username must be at least 2 characters.';
+      this.errorEl.textContent = t('auth.errUsername');
       return;
     }
     if (password.length < 4) {
-      this.errorEl.textContent = 'Password must be at least 4 characters.';
+      this.errorEl.textContent = t('auth.errPassword');
       return;
     }
 
@@ -163,7 +174,7 @@ export class AuthOverlay {
         });
       }
     } catch (err) {
-      this.errorEl.textContent = err instanceof Error ? err.message : 'Unable to sign in.';
+      this.errorEl.textContent = err instanceof Error ? err.message : t('auth.errSignIn');
     } finally {
       this.busy = false;
       this.submitBtn.disabled = false;

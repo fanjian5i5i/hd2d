@@ -1,4 +1,10 @@
-import type { AnimalSpeciesId, Gender, VegetableId } from '../assets/FarmCatalog';
+import type {
+  AnimalSpeciesId,
+  Gender,
+  TractorAttachmentId,
+  TractorTierId,
+  VegetableId,
+} from '../assets/FarmCatalog';
 import type { InventoryState } from '../systems/Hud';
 import type { WeatherType } from '../systems/WeatherSystem';
 
@@ -18,6 +24,7 @@ export interface SavedFarmlandTile {
   cropId: VegetableId | null;
   stage: 0 | 1 | 2;
   growthTimer: number;
+  fallowDays?: number;
 }
 
 export interface SavedFence {
@@ -53,6 +60,18 @@ export interface SavedAnimal {
   isBaby: boolean;
   babyTimer: number;
   friendliness?: number;
+  following?: boolean;
+}
+
+export interface SavedTractorInstance {
+  tierId: TractorTierId;
+  x: number;
+  z: number;
+  yaw: number;
+  mounted: boolean;
+  plowEngaged: boolean;
+  bucketEngaged: boolean;
+  attachment: TractorAttachmentId;
 }
 
 export interface SaveData {
@@ -71,12 +90,17 @@ export interface SaveData {
     mounted: boolean;
     plowEngaged: boolean;
     bucketEngaged: boolean;
+    activeTractorId?: TractorTierId;
+    ownedTractors?: TractorTierId[];
   };
+  tractors?: SavedTractorInstance[];
+  ownedAttachments?: TractorAttachmentId[];
   inventory: InventoryState;
   farmland: SavedFarmlandTile[];
   placedFences: SavedFence[];
   placedPavers?: SavedPaver[];
   clearedTerrainTiles?: SavedClearedTile[];
+  dugPondTiles?: SavedClearedTile[];
   sheds: SavedShed[];
   choppedTrees: string[];
   clearedProps: string[];

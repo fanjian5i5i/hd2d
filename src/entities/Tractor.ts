@@ -1,4 +1,10 @@
 import * as THREE from 'three';
+import {
+  TRACTOR_BY_ID,
+  type TractorAttachmentId,
+  type TractorTierDef,
+  type TractorTierId,
+} from '../assets/FarmCatalog';
 import type { CollisionSystem } from '../systems/CollisionSystem';
 
 export interface TileCoord {
@@ -8,15 +14,21 @@ export interface TileCoord {
 
 export class Tractor {
   readonly group = new THREE.Group();
-  readonly colliderId = 'parked_tractor';
+  readonly colliderId: string;
   readonly radius = 0.86;
 
   plowEngaged = true;
   bucketEngaged = true;
+  attachment: TractorAttachmentId = 'plow';
 
   private readonly bodyGroup = new THREE.Group();
   private readonly wheels: THREE.Group[] = [];
   private readonly plowRig = new THREE.Group();
+  private readonly seederRig = new THREE.Group();
+  private readonly harvesterRig = new THREE.Group();
+  private readonly harvesterReel = new THREE.Group();
+  private readonly backhoeRig = new THREE.Group();
+  private readonly backhoeArm = new THREE.Group();
   private readonly bucketRig = new THREE.Group();
   private readonly bucketScoop = new THREE.Group();
   private readonly velocity = new THREE.Vector2();
@@ -29,18 +41,75 @@ export class Tractor {
   private chugPhase = 0;
   private smokeTimer = 0;
   private scoopJoltTimer = 0;
+  private backhoeDigTimer = 0;
   private mounted = false;
 
-  private readonly maxSpeed = 8.4;
+  private tier: TractorTierDef = TRACTOR_BY_ID.compact;
+  private maxSpeed = TRACTOR_BY_ID.compact.maxSpeed;
   private readonly accelRate = 9.5;
   private readonly decelRate = 11.5;
 
-  constructor(startX: number, startZ: number) {
+  private paintMat!: THREE.MeshStandardMaterial;
+  private accentMat!: THREE.MeshStandardMaterial;
+  private ironMat!: THREE.MeshStandardMaterial;
+
+  constructor(startX: number, startZ: number, tierId: TractorTierId = 'compact') {
+    this.colliderId = `parked_tractor_${tierId}`;
     this.group.position.set(startX, 0, startZ);
     this.group.rotation.y = this.yaw;
 
     this.buildVisuals();
+    this.setTier(tierId);
+    this.setAttachment('plow');
     this.group.add(this.bodyGroup);
+  }
+
+  getTier(): TractorTierDef {
+    return this.tier;
+  }
+
+  getTierId(): TractorTierId {
+    return this.tier.id;
+  }
+
+  setAttachment(attachment: TractorAttachmentId): void {
+    this.attachment = attachment;
+    this.plowRig.visible = attachment === 'plow';
+    this.seederRig.visible = attachment === 'seeder';
+    this.harvesterRig.visible = attachment === 'harvester';
+    this.backhoeRig.visible = attachment === 'backhoe';
+  }
+
+  triggerBackhoeDig(): void {
+    this.backhoeDigTimer = 0.36;
+  }
+
+  getBackhoeTile(): TileCoord {
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const bx = this.group.position.x - fx * (1.85 * this.tier.bodyScale);
+    const bz = this.group.position.z - fz * (1.85 * this.tier.bodyScale);
+    return {
+      tileX: Math.floor(bx) + 0.5,
+      tileZ: Math.floor(bz) + 0.5,
+    };
+  }
+
+  setTier(tierId: TractorTierId): void {
+    const next = TRACTOR_BY_ID[tierId] ?? TRACTOR_BY_ID.compact;
+    this.tier = next;
+    this.maxSpeed = next.maxSpeed;
+
+    this.paintMat.color.setHex(next.bodyColor);
+    this.accentMat.color.setHex(next.accentColor);
+    this.ironMat.color.setHex(next.bucketColor);
+
+    this.bodyGroup.scale.setScalar(next.bodyScale);
+    this.plowRig.scale.set(next.plowRows / 2, 1, 1);
+    this.seederRig.scale.set(next.plowRows / 2, 1, 1);
+    this.harvesterRig.scale.set(next.plowRows / 2, 1, 1);
+    this.backhoeRig.scale.setScalar(next.bodyScale);
+    this.bucketRig.scale.set(next.bucketRows / 2, 1, 1);
   }
 
   isMounted(): boolean {
@@ -158,62 +227,44 @@ export class Tractor {
   }
 
   /**
-   * Returns 2 adjacent tile centers directly behind the tractor,
-   * perpendicular to its travel direction (2-row plow swath).
+   * Returns `tier.plowRows` adjacent tile centers directly behind the tractor,
+   * perpendicular to its travel direction (2, 3, 4, or 5-row plow swath).
    */
-  getPlowTiles(): [TileCoord, TileCoord] {
-    const fx = Math.sin(this.yaw);
-    const fz = Math.cos(this.yaw);
-
-    // Plow bar sits ~1.25 units behind the tractor center
-    const rearX = this.group.position.x - fx * 1.25;
-    const rearZ = this.group.position.z - fz * 1.25;
-
-    if (Math.abs(fz) >= Math.abs(fx)) {
-      // Driving North/South -> 2 side-by-side columns along X
-      const tileZ = Math.floor(rearZ) + 0.5;
-      const leftX = Math.floor(rearX - 0.5) + 0.5;
-      return [
-        { tileX: leftX, tileZ },
-        { tileX: leftX + 1.0, tileZ },
-      ];
-    } else {
-      // Driving East/West -> 2 side-by-side rows along Z
-      const tileX = Math.floor(rearX) + 0.5;
-      const topZ = Math.floor(rearZ - 0.5) + 0.5;
-      return [
-        { tileX, tileZ: topZ },
-        { tileX, tileZ: topZ + 1.0 },
-      ];
-    }
+  getPlowTiles(): TileCoord[] {
+    return this.getSwathTiles(-1.25 * this.tier.bodyScale, this.tier.plowRows);
   }
 
   /**
-   * Returns 2 adjacent tile centers directly under the lowered Front Loader Bucket,
-   * perpendicular to the tractor's heading, for snow-plowing and turf clearing.
+   * Returns `tier.bucketRows` adjacent tile centers directly under the lowered
+   * Front Loader Bucket, perpendicular to the tractor's heading.
    */
-  getBucketTiles(): [TileCoord, TileCoord] {
+  getBucketTiles(): TileCoord[] {
+    return this.getSwathTiles(1.65 * this.tier.bodyScale, this.tier.bucketRows);
+  }
+
+  private getSwathTiles(forwardOffset: number, rows: number): TileCoord[] {
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
 
-    const frontX = this.group.position.x + fx * 1.65;
-    const frontZ = this.group.position.z + fz * 1.65;
+    const cx = this.group.position.x + fx * forwardOffset;
+    const cz = this.group.position.z + fz * forwardOffset;
+    const out: TileCoord[] = [];
+    const halfSpan = (rows - 1) * 0.5;
 
     if (Math.abs(fz) >= Math.abs(fx)) {
-      const tileZ = Math.floor(frontZ) + 0.5;
-      const leftX = Math.floor(frontX - 0.5) + 0.5;
-      return [
-        { tileX: leftX, tileZ },
-        { tileX: leftX + 1.0, tileZ },
-      ];
+      const tileZ = Math.floor(cz) + 0.5;
+      const startX = Math.floor(cx - halfSpan) + 0.5;
+      for (let i = 0; i < rows; i++) {
+        out.push({ tileX: startX + i, tileZ });
+      }
     } else {
-      const tileX = Math.floor(frontX) + 0.5;
-      const topZ = Math.floor(frontZ - 0.5) + 0.5;
-      return [
-        { tileX, tileZ: topZ },
-        { tileX, tileZ: topZ + 1.0 },
-      ];
+      const tileX = Math.floor(cx) + 0.5;
+      const startZ = Math.floor(cz - halfSpan) + 0.5;
+      for (let i = 0; i < rows; i++) {
+        out.push({ tileX, tileZ: startZ + i });
+      }
     }
+    return out;
   }
 
   findDismountPosition(collision: CollisionSystem): THREE.Vector3 {
@@ -289,9 +340,23 @@ export class Tractor {
       }
     }
 
-    // Smoothly lower/raise the rear 2-row plow rig
+    // Smoothly lower/raise rear plow, seed drill, harvester, & animate backhoe dig
     const targetPlowY = this.plowEngaged ? -0.04 : 0.34;
     this.plowRig.position.y += (targetPlowY - this.plowRig.position.y) * Math.min(1, delta * 12);
+    this.seederRig.position.y += (targetPlowY - this.seederRig.position.y) * Math.min(1, delta * 12);
+    this.harvesterRig.position.y += (targetPlowY - this.harvesterRig.position.y) * Math.min(1, delta * 12);
+
+    if (this.attachment === 'harvester' && this.plowEngaged) {
+      const reelSpin = this.mounted ? 4.5 + this.velocity.length() * 2.2 : 0;
+      this.harvesterReel.rotation.x += delta * reelSpin;
+    }
+
+    if (this.backhoeDigTimer > 0) {
+      this.backhoeDigTimer = Math.max(0, this.backhoeDigTimer - delta);
+    }
+    const digSwing =
+      this.backhoeDigTimer > 0 ? Math.sin((this.backhoeDigTimer / 0.36) * Math.PI) * 0.65 : 0;
+    this.backhoeArm.rotation.x = -0.35 + digSwing;
 
     // Smoothly lower/raise the front loader bucket + crisp scoop jolt on obstacle gather
     if (this.scoopJoltTimer > 0) {
@@ -311,6 +376,9 @@ export class Tractor {
     const redMat = new THREE.MeshStandardMaterial({ color: 0xc9382b, roughness: 0.65, metalness: 0.1 });
     const yellowMat = new THREE.MeshStandardMaterial({ color: 0xf3c64f, roughness: 0.6, metalness: 0.1 });
     const darkIronMat = new THREE.MeshStandardMaterial({ color: 0x32363c, roughness: 0.8, metalness: 0.3 });
+    this.paintMat = redMat;
+    this.accentMat = yellowMat;
+    this.ironMat = darkIronMat;
     const tireMat = new THREE.MeshStandardMaterial({ color: 0x222428, roughness: 0.92 });
     const seatMat = new THREE.MeshStandardMaterial({ color: 0x5c3820, roughness: 0.88 });
     const headlightMat = new THREE.MeshStandardMaterial({
@@ -454,6 +522,96 @@ export class Tractor {
     }
 
     this.group.add(this.plowRig);
+
+    // Rear Seed Drill Attachment (wide seed hopper + drill coulters)
+    const hopperMat = new THREE.MeshStandardMaterial({ color: 0x3b8c4a, roughness: 0.62 });
+    this.seederRig.position.set(0, -0.04, -1.2);
+    for (const sx of [-0.28, 0.28]) {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.55), darkIronMat);
+      arm.position.set(sx, 0.36, 0.24);
+      this.seederRig.add(arm);
+    }
+    const hopper = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.38, 0.36), hopperMat);
+    hopper.position.set(0, 0.56, 0);
+    hopper.castShadow = true;
+    const hopperLid = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.07, 0.4), yellowMat);
+    hopperLid.position.set(0, 0.76, 0);
+    this.seederRig.add(hopper, hopperLid);
+    for (const bx of [-0.68, -0.22, 0.22, 0.68]) {
+      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.03, 0.42, 6), steelMat);
+      tube.position.set(bx, 0.22, -0.04);
+      this.seederRig.add(tube);
+    }
+    this.seederRig.visible = false;
+    this.group.add(this.seederRig);
+
+    // Rear Crop Harvester Attachment (combine header trough + rotating 6-bar reel)
+    const harvesterBodyMat = new THREE.MeshStandardMaterial({ color: 0xc83e2b, roughness: 0.56 });
+    const reelGoldMat = new THREE.MeshStandardMaterial({ color: 0xf0be3c, roughness: 0.48, metalness: 0.25 });
+    this.harvesterRig.position.set(0, -0.04, -1.26);
+    for (const sx of [-0.3, 0.3]) {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.56), darkIronMat);
+      arm.position.set(sx, 0.34, 0.26);
+      this.harvesterRig.add(arm);
+    }
+    const headerBack = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.36, 0.14), harvesterBodyMat);
+    headerBack.position.set(0, 0.34, 0.08);
+    headerBack.castShadow = true;
+    const headerFloor = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.08, 0.42), darkIronMat);
+    headerFloor.position.set(0, 0.18, -0.08);
+    const cutterBar = new THREE.Mesh(new THREE.BoxGeometry(2.06, 0.05, 0.08), steelMat);
+    cutterBar.position.set(0, 0.16, -0.3);
+    this.harvesterRig.add(headerBack, headerFloor, cutterBar);
+    for (const sideX of [-1.01, 1.01]) {
+      const divider = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.58), yellowMat);
+      divider.position.set(sideX, 0.32, -0.1);
+      divider.castShadow = true;
+      this.harvesterRig.add(divider);
+    }
+    // Rotating combine reel centered above the cutter trough
+    this.harvesterReel.position.set(0, 0.48, -0.16);
+    const reelAxle = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.98, 8), darkIronMat);
+    reelAxle.rotation.z = Math.PI * 0.5;
+    this.harvesterReel.add(reelAxle);
+    for (const discX of [-0.9, 0, 0.9]) {
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.03, 10), reelGoldMat);
+      disc.rotation.z = Math.PI * 0.5;
+      disc.position.x = discX;
+      this.harvesterReel.add(disc);
+    }
+    for (let i = 0; i < 6; i++) {
+      const angle = (i / 6) * Math.PI * 2;
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.035, 0.035), reelGoldMat);
+      bar.position.set(0, Math.sin(angle) * 0.23, Math.cos(angle) * 0.23);
+      this.harvesterReel.add(bar);
+    }
+    this.harvesterRig.add(this.harvesterReel);
+    this.harvesterRig.visible = false;
+    this.group.add(this.harvesterRig);
+
+    // Rear Backhoe Digger Attachment (articulated boom + dipper + dig bucket)
+    const backhoeMat = new THREE.MeshStandardMaterial({ color: 0xe09f24, roughness: 0.58 });
+    this.backhoeRig.position.set(0, 0.36, -1.05);
+    const mountPlate = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.36, 0.22), darkIronMat);
+    this.backhoeRig.add(mountPlate);
+
+    this.backhoeArm.position.set(0, 0.14, -0.1);
+    const boom = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.92), backhoeMat);
+    boom.position.set(0, 0.32, -0.36);
+    boom.rotation.x = 0.62;
+    boom.castShadow = true;
+    const dipper = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.72, 0.15), backhoeMat);
+    dipper.position.set(0, 0.16, -0.78);
+    dipper.rotation.x = -0.32;
+    dipper.castShadow = true;
+    const digScoop = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.28, 0.34), darkIronMat);
+    digScoop.position.set(0, -0.18, -0.88);
+    digScoop.rotation.x = 0.4;
+    digScoop.castShadow = true;
+    this.backhoeArm.add(boom, dipper, digScoop);
+    this.backhoeRig.add(this.backhoeArm);
+    this.backhoeRig.visible = false;
+    this.group.add(this.backhoeRig);
 
     // Front Loader Bucket & Twin Lift Arms
     this.bucketRig.position.set(0, 0.78, 0.56);

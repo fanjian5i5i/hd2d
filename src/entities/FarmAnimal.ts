@@ -49,7 +49,9 @@ export class FarmAnimal {
   private readonly spriteHeight: number;
   private readonly genderScale: number;
   private mounted = false;
+  private carried = false;
   private currentSpeed = 0;
+  following = false;
   isBaby: boolean;
   isWild: boolean;
   tameProgress = 0;
@@ -157,11 +159,92 @@ export class FarmAnimal {
     this.mounted = flag;
     this.currentSpeed = 0;
     this.returningHome = false;
-    if (!flag) {
+    if (flag) {
+      this.following = false;
+    } else {
       this.state = 'idle';
       this.stateTimer = 2.4;
       this.sprite.mesh.position.y = 0;
     }
+  }
+
+  isCarried(): boolean {
+    return this.carried;
+  }
+
+  setCarried(flag: boolean): void {
+    this.carried = flag;
+    this.returningHome = false;
+    if (flag) {
+      this.following = false;
+      this.sprite.mesh.position.y = 0;
+    } else {
+      this.state = 'idle';
+      this.stateTimer = 2.0;
+    }
+  }
+
+  setHomePosition(pos: THREE.Vector3): void {
+    this.home.copy(pos);
+    this.target.copy(pos);
+    this.returningHome = false;
+  }
+
+  canPickUp(): boolean {
+    return !this.isWild && !this.mounted && this.friendliness >= 60;
+  }
+
+  canFollow(): boolean {
+    return !this.isWild && !this.mounted && !this.carried && this.friendliness >= 100;
+  }
+
+  updateFollowing(
+    delta: number,
+    targetPos: THREE.Vector3,
+    collision: CollisionSystem,
+    getHeight: (x: number, z: number) => number,
+  ): void {
+    const dx = targetPos.x - this.group.position.x;
+    const dz = targetPos.z - this.group.position.z;
+    const dist = Math.hypot(dx, dz);
+
+    // Gentle warp if player sped very far ahead (e.g. fast tractor)
+    if (dist > 16) {
+      const nx = dx / Math.max(0.01, dist);
+      const nz = dz / Math.max(0.01, dist);
+      const wx = targetPos.x - nx * 2.8;
+      const wz = targetPos.z - nz * 2.8;
+      this.group.position.set(wx, getHeight(wx, wz), wz);
+      this.sprite.mesh.position.y = 0;
+      return;
+    }
+
+    if (dist <= 2.1) {
+      this.animTimer += delta * 1.5;
+      const idleFrame = Math.floor(this.animTimer) % 2 === 0 ? 0 : 2;
+      this.sprite.setFrame(idleFrame, this.facingRight ? 0 : 1);
+      this.sprite.mesh.position.y = Math.sin(this.animTimer * 2.0) * 0.012;
+      return;
+    }
+
+    const followSpeed = Math.min(8.2, Math.max(this.speed * 2.6, dist * 1.45));
+    const step = Math.min(dist - 1.75, followSpeed * delta);
+    const vx = (dx / dist) * step;
+    const vz = (dz / dist) * step;
+    if (Math.abs(dx) > 0.05) {
+      this.facingRight = dx > 0;
+    }
+
+    this.group.position.x += vx;
+    this.group.position.z += vz;
+    collision.resolveCircle(this.group.position, this.radius);
+    this.group.position.y = getHeight(this.group.position.x, this.group.position.z);
+
+    this.animTimer += delta * (5.2 + followSpeed * 1.1);
+    const frame = Math.floor(this.animTimer) % 4;
+    this.sprite.setFrame(frame, this.facingRight ? 0 : 1);
+    this.sprite.mesh.position.y =
+      Math.abs(Math.sin(this.animTimer * Math.PI * 0.5)) * 0.055;
   }
 
   getSpeed(): number {
@@ -252,9 +335,10 @@ export class FarmAnimal {
       this.removeWildBadge();
       this.home.copy(newFarmHome);
       this.target.copy(newFarmHome);
-      this.returningHome = true;
-      this.state = 'wander';
-      this.stateTimer = 14;
+      this.group.position.copy(newFarmHome);
+      this.returningHome = false;
+      this.state = 'idle';
+      this.stateTimer = 1.6;
       return { tamed: true, progress: this.tameRequired, required: this.tameRequired };
     }
 
@@ -296,7 +380,7 @@ export class FarmAnimal {
     playerPos?: THREE.Vector3,
     playerSpeed = 0,
   ): void {
-    if (this.mounted) return;
+    if (this.mounted || this.carried || this.following) return;
     if (this.isBaby) {
       this.babyGrowthTimer += delta;
       const t = Math.min(1, this.babyGrowthTimer / 28);

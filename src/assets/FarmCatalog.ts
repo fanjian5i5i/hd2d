@@ -70,7 +70,7 @@ export const ANIMAL_CATALOG: AnimalSpeciesDef[] = [
     name: 'Rabbit',
     femaleLabel: 'Doe',
     maleLabel: 'Buck',
-    unlockLevel: 2,
+    unlockLevel: 1,
     price: 55,
     dailyYieldGold: 15,
     dailyXp: 11,
@@ -102,7 +102,7 @@ export const ANIMAL_CATALOG: AnimalSpeciesDef[] = [
     name: 'Pig',
     femaleLabel: 'Sow',
     maleLabel: 'Boar',
-    unlockLevel: 3,
+    unlockLevel: 2,
     price: 95,
     dailyYieldGold: 26,
     dailyXp: 16,
@@ -118,7 +118,7 @@ export const ANIMAL_CATALOG: AnimalSpeciesDef[] = [
     name: 'Goat',
     femaleLabel: 'Nanny',
     maleLabel: 'Billy',
-    unlockLevel: 3,
+    unlockLevel: 2,
     price: 90,
     dailyYieldGold: 24,
     dailyXp: 16,
@@ -134,7 +134,7 @@ export const ANIMAL_CATALOG: AnimalSpeciesDef[] = [
     name: 'Cattle',
     femaleLabel: 'Cow',
     maleLabel: 'Bull',
-    unlockLevel: 4,
+    unlockLevel: 3,
     price: 130,
     dailyYieldGold: 35,
     dailyXp: 22,
@@ -169,7 +169,7 @@ export const ANIMAL_CATALOG: AnimalSpeciesDef[] = [
     name: 'Donkey',
     femaleLabel: 'Jenny',
     maleLabel: 'Jack',
-    unlockLevel: 5,
+    unlockLevel: 3,
     price: 155,
     dailyYieldGold: 38,
     dailyXp: 24,
@@ -270,6 +270,128 @@ export const FISH_CATALOG: FishStockDef[] = [
   { id: 'trout', name: 'River Trout', color: 'blue', unlockLevel: 2, price: 50, sellPrice: 26, dailyYieldGold: 16 },
   { id: 'koi', name: 'Golden Koi', color: 'gold', unlockLevel: 3, price: 85, sellPrice: 42, dailyYieldGold: 28 },
 ];
+
+export type TractorTierId = 'compact' | 'utility' | 'timber' | 'titan';
+
+export interface TractorTierDef {
+  id: TractorTierId;
+  tier: number;
+  name: string;
+  unlockLevel: number;
+  price: number;
+  maxSpeed: number;
+  plowRows: number;
+  bucketRows: number;
+  bucketSweepRadius: number;
+  canCrushRocks: boolean;
+  canFellTrees: boolean;
+  bodyScale: number;
+  bodyColor: number;
+  accentColor: number;
+  bucketColor: number;
+}
+
+export const TRACTOR_CATALOG: TractorTierDef[] = [
+  {
+    id: 'compact',
+    tier: 1,
+    name: 'Compact Tractor',
+    unlockLevel: 1,
+    price: 120,
+    maxSpeed: 7.6,
+    plowRows: 2,
+    bucketRows: 2,
+    bucketSweepRadius: 1.15,
+    canCrushRocks: false,
+    canFellTrees: false,
+    bodyScale: 1.0,
+    bodyColor: 0xcf3327,
+    accentColor: 0xf0c948,
+    bucketColor: 0x3b4046,
+  },
+  {
+    id: 'utility',
+    tier: 2,
+    name: 'Field Utility Tractor',
+    unlockLevel: 2,
+    price: 260,
+    maxSpeed: 9.2,
+    plowRows: 3,
+    bucketRows: 3,
+    bucketSweepRadius: 1.48,
+    canCrushRocks: true,
+    canFellTrees: false,
+    bodyScale: 1.08,
+    bodyColor: 0x2f8a47,
+    accentColor: 0xf4cf4d,
+    bucketColor: 0x4b535c,
+  },
+  {
+    id: 'timber',
+    tier: 3,
+    name: 'Heavy Timber Tractor',
+    unlockLevel: 4,
+    price: 620,
+    maxSpeed: 10.8,
+    plowRows: 4,
+    bucketRows: 4,
+    bucketSweepRadius: 1.82,
+    canCrushRocks: true,
+    canFellTrees: true,
+    bodyScale: 1.16,
+    bodyColor: 0xdba11a,
+    accentColor: 0x2b2d30,
+    bucketColor: 0x26292e,
+  },
+  {
+    id: 'titan',
+    tier: 4,
+    name: 'Titan Mega Harvester',
+    unlockLevel: 6,
+    price: 1200,
+    maxSpeed: 12.6,
+    plowRows: 5,
+    bucketRows: 5,
+    bucketSweepRadius: 2.15,
+    canCrushRocks: true,
+    canFellTrees: true,
+    bodyScale: 1.24,
+    bodyColor: 0x295cb8,
+    accentColor: 0xffd54f,
+    bucketColor: 0x1e2228,
+  },
+];
+
+export const TRACTOR_BY_ID: Record<TractorTierId, TractorTierDef> = Object.fromEntries(
+  TRACTOR_CATALOG.map((t) => [t.id, t]),
+) as Record<TractorTierId, TractorTierDef>;
+
+export type TractorAttachmentId = 'plow' | 'seeder' | 'harvester' | 'backhoe';
+
+export interface TractorAttachmentDef {
+  id: TractorAttachmentId;
+  name: string;
+  unlockLevel: number;
+  price: number;
+}
+
+export const ATTACHMENT_CATALOG: TractorAttachmentDef[] = [
+  { id: 'plow', name: 'Rear Plow', unlockLevel: 1, price: 0 },
+  { id: 'seeder', name: 'Seed Drill', unlockLevel: 2, price: 180 },
+  { id: 'harvester', name: 'Crop Harvester', unlockLevel: 3, price: 280 },
+  { id: 'backhoe', name: 'Backhoe Digger', unlockLevel: 3, price: 320 },
+];
+
+export const ATTACHMENT_BY_ID: Record<TractorAttachmentId, TractorAttachmentDef> = Object.fromEntries(
+  ATTACHMENT_CATALOG.map((a) => [a.id, a]),
+) as Record<TractorAttachmentId, TractorAttachmentDef>;
+
+export const FISH_SELL_PRICE = 18;
+
+export function computeSellXp(goldEarned: number): number {
+  if (goldEarned <= 0) return 0;
+  return Math.max(1, Math.round(goldEarned / 2));
+}
 
 export const FARM_LEVEL_THRESHOLDS = [0, 45, 110, 200, 320, 480, 680];
 

@@ -29,6 +29,10 @@ export class InputController {
   private plowToggleQueued = false;
   private bucketToggleQueued = false;
   private mountToggleQueued = false;
+  private attachmentCycleQueued = false;
+  private pickupToggleQueued = false;
+  private followToggleQueued = false;
+  private autoFenceToggleQueued = false;
   private slotQueued: number | null = null;
   private wheelDelta = 0;
   private toggleBagQueued = false;
@@ -85,6 +89,38 @@ export class InputController {
       event.preventDefault();
       if (!event.repeat) {
         this.bucketToggleQueued = true;
+      }
+      return;
+    }
+
+    if (event.code === 'KeyT') {
+      event.preventDefault();
+      if (!event.repeat) {
+        this.attachmentCycleQueued = true;
+      }
+      return;
+    }
+
+    if (event.code === 'KeyG') {
+      event.preventDefault();
+      if (!event.repeat) {
+        this.pickupToggleQueued = true;
+      }
+      return;
+    }
+
+    if (event.code === 'KeyV') {
+      event.preventDefault();
+      if (!event.repeat) {
+        this.followToggleQueued = true;
+      }
+      return;
+    }
+
+    if (event.code === 'KeyC') {
+      event.preventDefault();
+      if (!event.repeat) {
+        this.autoFenceToggleQueued = true;
       }
       return;
     }
@@ -172,6 +208,18 @@ export class InputController {
     this.mountToggleQueued = true;
   }
 
+  triggerAttachmentCycle(): void {
+    this.attachmentCycleQueued = true;
+  }
+
+  triggerPickupToggle(): void {
+    this.pickupToggleQueued = true;
+  }
+
+  triggerFollowToggle(): void {
+    this.followToggleQueued = true;
+  }
+
   readMovement(target: THREE.Vector2): THREE.Vector2 {
     let x = this.virtualMove.x;
     let y = this.virtualMove.y;
@@ -219,6 +267,34 @@ export class InputController {
     if (!this.mountToggleQueued) return false;
     this.mountToggleQueued = false;
     this.plowToggleQueued = false;
+    return true;
+  }
+
+  consumeAttachmentCycle(): boolean {
+    if (!this.attachmentCycleQueued) return false;
+    this.attachmentCycleQueued = false;
+    return true;
+  }
+
+  consumePickupToggle(): boolean {
+    if (!this.pickupToggleQueued) return false;
+    this.pickupToggleQueued = false;
+    return true;
+  }
+
+  consumeFollowToggle(): boolean {
+    if (!this.followToggleQueued) return false;
+    this.followToggleQueued = false;
+    return true;
+  }
+
+  triggerAutoFenceToggle(): void {
+    this.autoFenceToggleQueued = true;
+  }
+
+  consumeAutoFenceToggle(): boolean {
+    if (!this.autoFenceToggleQueued) return false;
+    this.autoFenceToggleQueued = false;
     return true;
   }
 

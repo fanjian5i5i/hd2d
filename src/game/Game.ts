@@ -1,17 +1,33 @@
 import * as THREE from 'three';
 import {
   ANIMAL_BY_ID,
+  ATTACHMENT_BY_ID,
   computeFarmLevel,
+  computeSellXp,
   createEmptyProduceCounts,
   createStarterSeedCounts,
   FISH_CATALOG,
+  FISH_SELL_PRICE,
+  TRACTOR_BY_ID,
   VEGETABLE_BY_ID,
   VEGETABLE_CATALOG,
   type AnimalSpeciesId,
   type FishStockDef,
   type Gender,
+  type TractorAttachmentId,
+  type TractorTierId,
   type VegetableId,
 } from '../assets/FarmCatalog';
+import {
+  onLangChange,
+  t,
+  tAnimalRole,
+  tAnimalSpecies,
+  tAttachmentName,
+  tTractorName,
+  tVeg,
+  tWeather,
+} from '../i18n/translations';
 import { createPixelTextureKit, type PixelTextureKit } from '../assets/PixelTextures';
 import { InputController } from '../core/InputController';
 import { PostProcessing } from '../core/PostProcessing';
@@ -25,15 +41,16 @@ import { AuthOverlay, type AuthSuccessPayload } from '../systems/AuthOverlay';
 import { Hud, TOOL_ORDER, type InventoryState } from '../systems/Hud';
 import { Minimap } from '../systems/Minimap';
 import { TireTrackSystem } from '../systems/TireTrackSystem';
+import { FootprintSystem } from '../systems/FootprintSystem';
 import { WEATHER_CYCLE, WeatherSystem, type WeatherType } from '../systems/WeatherSystem';
 import { logoutAccount, saveGameState } from '../services/FarmApi';
-import type { SaveData, UserProfile } from './SaveState';
+import type { SaveData, SavedTractorInstance, UserProfile } from './SaveState';
 import { disposeObject3D } from '../utils/dispose';
 import { createSeededRandom } from '../utils/random';
 import { FarmWorld } from '../world/FarmWorld';
 import { HouseInterior } from '../world/HouseInterior';
 
-const DAY_DURATION_SECONDS = 65;
+const DAY_DURATION_SECONDS = 650;
 const MAX_WILD_ANIMALS = 18;
 const BASE_FARM_HOME_X = -6.5;
 const BASE_FARM_HOME_Z = -4.0;
@@ -50,7 +67,9 @@ export class Game {
   private readonly world: FarmWorld;
   private readonly interior: HouseInterior;
   private readonly farmer: Farmer;
-  private readonly tractor: Tractor;
+  private readonly tractorsGroup = new THREE.Group();
+  private readonly tractors: Tractor[] = [];
+  private activeTractor: Tractor | null = null;
   private readonly animalsGroup = new THREE.Group();
   private readonly animals: FarmAnimal[];
   private readonly wildAnimalsGroup = new THREE.Group();
@@ -58,6 +77,7 @@ export class Game {
   private readonly tamedWildIds = new Set<string>();
   private readonly effects: FeedbackEffects;
   private readonly tireTracks: TireTrackSystem;
+  private readonly footprints: FootprintSystem;
   private readonly weather: WeatherSystem;
   private readonly hud: Hud;
   private readonly minimap: Minimap;
@@ -67,7 +87,7 @@ export class Game {
   private readonly timer: THREE.Timer;
 
   private readonly tileHighlight: THREE.Mesh;
-  private readonly tractorPlowHighlights: [THREE.Mesh, THREE.Mesh];
+  private readonly tractorPlowHighlights: THREE.Mesh[];
   private readonly fencePreview: THREE.Group;
   private readonly fencePreviewMat: THREE.MeshStandardMaterial;
   private readonly shedPreview: THREE.Group;
@@ -89,6 +109,12 @@ export class Game {
   private readonly rng = createSeededRandom(9001);
   private inHouse = false;
   private mountedAnimal: FarmAnimal | null = null;
+  private carriedAnimal: FarmAnimal | null = null;
+  private autoFenceMode = false;
+  private autoFencePendingTile: { tileX: number; tileZ: number } | null = null;
+  private ownedTractors: TractorTierId[] = [];
+  private ownedAttachments: TractorAttachmentId[] = ['plow'];
+  private tractorBlockToastCooldown = 0;
   private dayTimer = 0;
   private autoSaveTimer = 0;
   private saveInFlight = false;
@@ -96,11 +122,11 @@ export class Game {
   private lastKnownLevel = 1;
 
   private readonly inventory: InventoryState = {
-    gold: 140,
-    wood: 10,
+    gold: 0,
+    wood: 0,
     stone: 0,
     fish: 0,
-    fences: 2,
+    fences: 0,
     sheds: 0,
     pavers: 0,
     waterLevel: 10,
@@ -139,40 +165,59 @@ export class Game {
     }
 
     const activeCollision = this.inHouse ? this.interior.collision : this.outdoorCollision;
-    const ridingTractor = !this.inHouse && this.tractor.isMounted();
+    const drivenTractor = !this.inHouse ? this.activeTractor : null;
+    const ridingTractor = drivenTractor !== null;
     const ridingAnimal = !this.inHouse && !ridingTractor && this.mountedAnimal !== null;
 
-    if (ridingTractor) {
-      // Sweep Front Loader Bucket BEFORE tractor collision update so boulders/bushes/trees clear smoothly ahead!
-      if (this.tractor.bucketEngaged && this.movementInput.lengthSq() > 0.001) {
-        this.tractor.getBucketWorldPosition(this.bucketTemp);
-        const hits = this.world.harvestWithBucket(this.bucketTemp.x, this.bucketTemp.z, 1.2);
+    if (this.tractorBlockToastCooldown > 0) {
+      this.tractorBlockToastCooldown = Math.max(0, this.tractorBlockToastCooldown - delta);
+    }
+
+    if (ridingTractor && drivenTractor) {
+      // Sweep Front Loader Bucket BEFORE tractor collision update so allowed obstacles clear smoothly ahead!
+      if (drivenTractor.bucketEngaged && this.movementInput.lengthSq() > 0.001) {
+        const tier = drivenTractor.getTier();
+        drivenTractor.getBucketWorldPosition(this.bucketTemp);
+        const { hits, blockedBy } = this.world.harvestWithBucket(
+          this.bucketTemp.x,
+          this.bucketTemp.z,
+          tier.bucketSweepRadius,
+          { canCrushRocks: tier.canCrushRocks, canFellTrees: tier.canFellTrees },
+        );
         if (hits.length > 0) {
-          this.handleBucketHarvests(hits);
+          this.handleBucketHarvests(hits, drivenTractor);
+        }
+        if (blockedBy && this.tractorBlockToastCooldown <= 0) {
+          drivenTractor.triggerScoopJolt();
+          this.tractorBlockToastCooldown = 2.4;
+          this.hud.showToast(
+            blockedBy === 'rock' ? t('toast.tractorNeedRock') : t('toast.tractorNeedTree'),
+            3.0,
+          );
         }
 
-        if (this.tractor.getSpeed() > 0.25) {
-          const fwd = this.tractor.getForwardXZ();
-          const bucketTiles = this.tractor.getBucketTiles();
-          for (const t of bucketTiles) {
-            const res = this.world.clearTerrainWithBucket(t.tileX, t.tileZ);
+        if (drivenTractor.getSpeed() > 0.25) {
+          const fwd = drivenTractor.getForwardXZ();
+          const bucketTiles = drivenTractor.getBucketTiles();
+          for (const tCoord of bucketTiles) {
+            const res = this.world.clearTerrainWithBucket(tCoord.tileX, tCoord.tileZ);
             if (!res.cleared) continue;
             if (res.kind === 'snow') {
-              this.effects.spawnSnowSpray(t.tileX, res.y + 0.12, t.tileZ, fwd.x, fwd.z);
+              this.effects.spawnSnowSpray(tCoord.tileX, res.y + 0.12, tCoord.tileZ, fwd.x, fwd.z);
             } else if (res.kind === 'turf') {
-              this.effects.spawnBurst(0x7c5634, t.tileX, res.y + 0.12, t.tileZ, 4);
+              this.effects.spawnBurst(0x7c5634, tCoord.tileX, res.y + 0.12, tCoord.tileZ, 4);
             }
           }
         }
       }
 
-      const { emitSmoke } = this.tractor.update(delta, this.movementInput, this.outdoorCollision);
-      this.tractor.alignToTerrain((x, z) => this.world.getTerrainHeightAt(x, z), delta);
-      this.tractor.getSeatWorldPosition(this.seatTemp);
-      this.farmer.setSeatedPose(this.seatTemp, this.tractor.getFacingDirection());
+      const { emitSmoke } = drivenTractor.update(delta, this.movementInput, this.outdoorCollision);
+      drivenTractor.alignToTerrain((x, z) => this.world.getTerrainHeightAt(x, z), delta);
+      drivenTractor.getSeatWorldPosition(this.seatTemp);
+      this.farmer.setSeatedPose(this.seatTemp, drivenTractor.getFacingDirection());
 
       if (emitSmoke) {
-        this.tractor.getExhaustWorldPosition(this.exhaustTemp);
+        drivenTractor.getExhaustWorldPosition(this.exhaustTemp);
         this.effects.spawnBurst(
           0xdde4ea,
           this.exhaustTemp.x,
@@ -182,22 +227,90 @@ export class Game {
         );
       }
 
-      if (this.tractor.plowEngaged && this.tractor.getSpeed() > 0.35) {
-        const plowTiles = this.tractor.getPlowTiles();
-        for (const t of plowTiles) {
-          if (this.world.tillTile(t.tileX, t.tileZ)) {
-            const ty = this.world.getTerrainHeightAt(t.tileX, t.tileZ);
-            this.effects.spawnBurst(0x7c4e2a, t.tileX, ty + 0.22, t.tileZ, 4);
+      if (drivenTractor.plowEngaged && drivenTractor.getSpeed() > 0.35) {
+        if (drivenTractor.attachment === 'plow') {
+          const plowTiles = drivenTractor.getPlowTiles();
+          for (const tCoord of plowTiles) {
+            if (this.world.tillTile(tCoord.tileX, tCoord.tileZ)) {
+              const ty = this.world.getTerrainHeightAt(tCoord.tileX, tCoord.tileZ);
+              this.effects.spawnBurst(0x7c4e2a, tCoord.tileX, ty + 0.22, tCoord.tileZ, 4);
+            }
+          }
+        } else if (drivenTractor.attachment === 'seeder') {
+          const seedId = this.inventory.selectedSeed;
+          const veg = VEGETABLE_BY_ID[seedId];
+          const accentHex = parseInt(veg.accentColor.replace('#', ''), 16);
+          const seedColor = Number.isFinite(accentHex) ? accentHex : 0x74cc58;
+          const drillTiles = drivenTractor.getPlowTiles();
+          let plantedAny = false;
+          for (const tCoord of drillTiles) {
+            if ((this.inventory.seeds[seedId] ?? 0) <= 0) break;
+            if (this.world.plantCrop(tCoord.tileX, tCoord.tileZ, seedId)) {
+              this.inventory.seeds[seedId] -= 1;
+              plantedAny = true;
+              const ty = this.world.getTerrainHeightAt(tCoord.tileX, tCoord.tileZ);
+              this.effects.spawnSeedScatter(tCoord.tileX, ty + 0.12, tCoord.tileZ, seedColor);
+            }
+          }
+          if (plantedAny) {
+            this.hud.syncInventory(this.inventory);
+          }
+        } else if (drivenTractor.attachment === 'harvester') {
+          const harvestTiles = drivenTractor.getPlowTiles();
+          let harvestedCount = 0;
+          let totalXp = 0;
+          let lastCropId: VegetableId | null = null;
+          for (const tCoord of harvestTiles) {
+            const plot = this.world.getFarmlandAt(tCoord.tileX, tCoord.tileZ);
+            if (!plot?.cropId || plot.stage < 2) continue;
+            const harvested = this.world.harvestCrop(tCoord.tileX, tCoord.tileZ);
+            if (!harvested) continue;
+            const veg = VEGETABLE_BY_ID[harvested];
+            this.inventory.produce[harvested] = (this.inventory.produce[harvested] ?? 0) + 1;
+            harvestedCount += 1;
+            totalXp += veg.harvestXp;
+            lastCropId = harvested;
+            const ty = this.world.getTerrainHeightAt(tCoord.tileX, tCoord.tileZ);
+            const accentHex = parseInt(veg.accentColor.replace('#', ''), 16);
+            this.effects.spawnBurst(0xf0c94d, tCoord.tileX, ty + 0.35, tCoord.tileZ, 5);
+            this.effects.spawnBurst(
+              Number.isFinite(accentHex) ? accentHex : 0xffe066,
+              tCoord.tileX,
+              ty + 0.45,
+              tCoord.tileZ,
+              4,
+            );
+            this.effects.spawnFloatingIcon(
+              this.textures.sparkleIcon,
+              tCoord.tileX,
+              ty + 0.95,
+              tCoord.tileZ,
+              0.85,
+            );
+          }
+          if (harvestedCount > 0) {
+            this.hud.syncInventory(this.inventory);
+            const msg =
+              harvestedCount === 1 && lastCropId
+                ? t('toast.harvested', { veg: tVeg(lastCropId) })
+                : t('toast.harvesterCollected', { count: harvestedCount });
+            this.hud.showToast(msg, 2.2);
           }
         }
       }
 
-      if (this.tractor.getSpeed() > 0.15) {
+      if (drivenTractor.getSpeed() > 0.15) {
         this.tireTracks.recordTractorMotion(
-          this.tractor,
+          drivenTractor,
           this.world,
           this.weather.getWeather() === 'rainy',
         );
+      }
+
+      for (const tr of this.tractors) {
+        if (tr === drivenTractor) continue;
+        tr.update(delta, new THREE.Vector2(0, 0), this.outdoorCollision);
+        tr.alignToTerrain((x, z) => this.world.getTerrainHeightAt(x, z), delta);
       }
     } else if (ridingAnimal && this.mountedAnimal) {
       this.mountedAnimal.updateMounted(delta, this.movementInput, this.outdoorCollision);
@@ -207,9 +320,18 @@ export class Game {
       );
       this.mountedAnimal.getRiderSeatPosition(this.seatTemp);
       this.farmer.setSeatedPose(this.seatTemp, this.mountedAnimal.getFacingDirection());
+      this.footprints.recordAnimalStep(
+        this.mountedAnimal,
+        this.mountedAnimal.group.position.x,
+        this.mountedAnimal.group.position.z,
+        this.world,
+        this.weather.getWeather() === 'rainy',
+      );
 
-      this.tractor.update(delta, new THREE.Vector2(0, 0), this.outdoorCollision);
-      this.tractor.alignToTerrain((x, z) => this.world.getTerrainHeightAt(x, z), delta);
+      for (const tr of this.tractors) {
+        tr.update(delta, new THREE.Vector2(0, 0), this.outdoorCollision);
+        tr.alignToTerrain((x, z) => this.world.getTerrainHeightAt(x, z), delta);
+      }
     } else {
       this.farmer.update(delta, this.movementInput, activeCollision);
       if (this.inHouse) {
@@ -219,9 +341,30 @@ export class Game {
           this.farmer.group.position.x,
           this.farmer.group.position.z,
         );
-        this.tractor.update(delta, new THREE.Vector2(0, 0), this.outdoorCollision);
-        this.tractor.alignToTerrain((x, z) => this.world.getTerrainHeightAt(x, z), delta);
+        this.footprints.recordFarmerStep(
+          this.farmer,
+          this.farmer.group.position.x,
+          this.farmer.group.position.z,
+          this.world,
+          this.weather.getWeather() === 'rainy',
+        );
+        for (const tr of this.tractors) {
+          tr.update(delta, new THREE.Vector2(0, 0), this.outdoorCollision);
+          tr.alignToTerrain((x, z) => this.world.getTerrainHeightAt(x, z), delta);
+        }
       }
+    }
+
+    // Keep carried animal visibly held in front of / above farmer
+    if (this.carriedAnimal && !this.inHouse) {
+      const f = this.farmer.getFacing();
+      const ox = f === 'left' ? -0.35 : f === 'right' ? 0.35 : 0;
+      const oz = f === 'up' ? -0.32 : f === 'down' ? 0.32 : 0;
+      this.carriedAnimal.group.position.set(
+        this.farmer.group.position.x + ox,
+        this.farmer.group.position.y + 1.05,
+        this.farmer.group.position.z + oz,
+      );
     }
 
     // Advance day timer, auto-save & shed breeding when signed in
@@ -238,11 +381,12 @@ export class Game {
       this.updateShedBreeding(delta);
     }
 
-    const focusPos = ridingTractor
-      ? this.tractor.group.position
-      : ridingAnimal && this.mountedAnimal
-        ? this.mountedAnimal.group.position
-        : this.farmer.group.position;
+    const focusPos =
+      ridingTractor && drivenTractor
+        ? drivenTractor.group.position
+        : ridingAnimal && this.mountedAnimal
+          ? this.mountedAnimal.group.position
+          : this.farmer.group.position;
     const weatherPreset = this.weather.getPreset();
     if (this.weather.getWeather() === 'rainy') {
       this.world.waterAllFarmland();
@@ -251,15 +395,25 @@ export class Game {
 
     this.hud.setTractorTouchState(
       ridingTractor,
-      this.tractor.bucketEngaged,
-      this.tractor.plowEngaged,
+      drivenTractor?.bucketEngaged ?? true,
+      drivenTractor?.plowEngaged ?? true,
+      drivenTractor?.attachment ?? 'plow',
     );
+    const onFootFence =
+      !this.inHouse &&
+      !ridingTractor &&
+      !ridingAnimal &&
+      this.hud.getSelectedTool() === 'fence';
+    if (!onFootFence && this.autoFenceMode) {
+      this.autoFenceMode = false;
+      this.autoFencePendingTile = null;
+    }
+    this.hud.setAutoFenceState(onFootFence, this.autoFenceMode);
 
     if (this.inHouse) {
       this.interior.update(elapsed);
       this.tileHighlight.visible = false;
-      this.tractorPlowHighlights[0].visible = false;
-      this.tractorPlowHighlights[1].visible = false;
+      this.hideTractorPlowHighlights();
       this.fencePreview.visible = false;
       this.shedPreview.visible = false;
       this.paverPreview.visible = false;
@@ -271,17 +425,34 @@ export class Game {
       this.world.updateStreaming(focusPos.x, focusPos.z);
       this.syncWildAnimals();
 
-      const playerSpeed = ridingTractor
-        ? this.tractor.getSpeed()
-        : ridingAnimal && this.mountedAnimal
-          ? this.mountedAnimal.getSpeed()
-          : this.farmer.getSpeed();
+      const playerSpeed =
+        ridingTractor && drivenTractor
+          ? drivenTractor.getSpeed()
+          : ridingAnimal && this.mountedAnimal
+            ? this.mountedAnimal.getSpeed()
+            : this.farmer.getSpeed();
+      const isRainy = this.weather.getWeather() === 'rainy';
       for (const animal of this.animals) {
+        if (animal.following) {
+          animal.updateFollowing(
+            delta,
+            focusPos,
+            this.outdoorCollision,
+            (x, z) => this.world.getTerrainHeightAt(x, z),
+          );
+          this.footprints.recordAnimalStep(animal, focusPos.x, focusPos.z, this.world, isRainy);
+          continue;
+        }
         animal.update(delta, this.outdoorCollision);
-        animal.group.position.y = this.world.getTerrainHeightAt(
-          animal.group.position.x,
-          animal.group.position.z,
-        );
+        if (!animal.isCarried()) {
+          animal.group.position.y = this.world.getTerrainHeightAt(
+            animal.group.position.x,
+            animal.group.position.z,
+          );
+          if (animal !== this.mountedAnimal) {
+            this.footprints.recordAnimalStep(animal, focusPos.x, focusPos.z, this.world, isRainy);
+          }
+        }
       }
       for (const wild of this.wildAnimals.values()) {
         wild.update(delta, this.outdoorCollision, focusPos, playerSpeed);
@@ -289,19 +460,18 @@ export class Game {
           wild.group.position.x,
           wild.group.position.z,
         );
+        this.footprints.recordAnimalStep(wild, focusPos.x, focusPos.z, this.world, isRainy);
       }
       this.world.update(delta, elapsed, this.effects, weatherPreset.windStrength);
-      if (ridingTractor) {
+      if (ridingTractor && drivenTractor) {
         this.hud.setAnimalRideTouchState(false, false);
-        this.updateTractorPromptAndActions(modalOpen);
+        this.updateTractorPromptAndActions(modalOpen, drivenTractor);
       } else if (ridingAnimal && this.mountedAnimal) {
-        this.tractorPlowHighlights[0].visible = false;
-        this.tractorPlowHighlights[1].visible = false;
+        this.hideTractorPlowHighlights();
         this.hud.setAnimalRideTouchState(true, true);
         this.updateMountedAnimalPromptAndActions(modalOpen);
       } else {
-        this.tractorPlowHighlights[0].visible = false;
-        this.tractorPlowHighlights[1].visible = false;
+        this.hideTractorPlowHighlights();
         this.updateOutdoorPromptAndActions(modalOpen);
       }
       this.updateAnimalInfoPopup(focusPos, modalOpen);
@@ -314,15 +484,22 @@ export class Game {
 
     this.minimap.setVisible(!authOpen && !this.inHouse);
     if (!authOpen && !this.inHouse) {
+      const primaryTractor = drivenTractor ?? this.tractors[0];
       this.minimap.update(delta, this.world, {
         playerX: focusPos.x,
         playerZ: focusPos.z,
         facing: this.farmer.getFacing(),
-        tractorX: this.tractor.group.position.x,
-        tractorZ: this.tractor.group.position.z,
+        tractorX: primaryTractor ? primaryTractor.group.position.x : 0,
+        tractorZ: primaryTractor ? primaryTractor.group.position.z : 0,
+        tractors: this.tractors.map((tr) => ({
+          x: tr.group.position.x,
+          z: tr.group.position.z,
+          label: tTractorName(tr.getTierId()),
+          driving: tr === drivenTractor,
+        })),
         ridingTractor,
         ridingAnimal,
-        tractorYaw: this.tractor.getYaw(),
+        tractorYaw: drivenTractor ? drivenTractor.getYaw() : 0,
         baseFarmX: BASE_FARM_HOME_X,
         baseFarmZ: BASE_FARM_HOME_Z,
         wildAnimals: Array.from(this.wildAnimals.values()).map((w) => ({
@@ -338,6 +515,7 @@ export class Game {
 
     this.effects.update(delta);
     this.tireTracks.update(delta);
+    this.footprints.update(delta);
     this.hud.update(delta);
     this.postProcessing.render();
   };
@@ -380,20 +558,9 @@ export class Game {
     this.farmer = new Farmer(this.textures.farmerSheet, this.textures.tools);
     this.scene.add(this.farmer.group, this.farmer.fishingGroup);
 
-    this.tractor = new Tractor(-2.8, -6.4);
-    this.scene.add(this.tractor.group);
-    this.outdoorCollision.addBox(
-      this.tractor.group.position.x,
-      this.tractor.group.position.z,
-      1.85,
-      1.85,
-      this.tractor.colliderId,
-    );
+    this.scene.add(this.tractorsGroup);
 
-    this.animals = this.createStarterAnimals();
-    for (const animal of this.animals) {
-      this.animalsGroup.add(animal.group);
-    }
+    this.animals = [];
     this.scene.add(this.animalsGroup, this.wildAnimalsGroup);
 
     this.effects = new FeedbackEffects();
@@ -401,6 +568,8 @@ export class Game {
 
     this.tireTracks = new TireTrackSystem();
     this.scene.add(this.tireTracks.group);
+    this.footprints = new FootprintSystem();
+    this.scene.add(this.footprints.group);
 
     this.weather = new WeatherSystem();
     this.scene.add(this.weather.group);
@@ -408,8 +577,12 @@ export class Game {
     this.tileHighlight = this.createTileHighlight();
     this.scene.add(this.tileHighlight);
 
-    this.tractorPlowHighlights = [this.createTileHighlight(), this.createTileHighlight()];
-    this.scene.add(this.tractorPlowHighlights[0], this.tractorPlowHighlights[1]);
+    this.tractorPlowHighlights = [];
+    for (let i = 0; i < 5; i++) {
+      const h = this.createTileHighlight();
+      this.tractorPlowHighlights.push(h);
+      this.scene.add(h);
+    }
 
     this.fencePreviewMat = new THREE.MeshStandardMaterial({
       color: 0x8ef08e,
@@ -449,10 +622,14 @@ export class Game {
       onSelectTool: (index) => this.selectToolSlot(index),
       onSelectSeed: (vegId) => {
         this.inventory.selectedSeed = vegId;
-        this.hud.setSelectedSlot(TOOL_ORDER.indexOf('seeds'));
-        this.syncEquippedTool(true, true);
+        if (!this.activeTractor) {
+          this.hud.setSelectedSlot(TOOL_ORDER.indexOf('seeds'));
+          this.syncEquippedTool(true, true);
+          this.hud.showToast(`Selected ${tVeg(vegId)} Seeds`);
+        } else {
+          this.hud.showToast(t('toast.drillSeedSelected', { veg: tVeg(vegId) }), 2.2);
+        }
         this.hud.syncInventory(this.inventory);
-        this.hud.showToast(`Selected ${VEGETABLE_BY_ID[vegId].name} Seeds`);
       },
       onCraftFence: (amount) => this.craftFences(amount),
       onCraftPaver: (amount) => this.craftPavers(amount),
@@ -475,12 +652,19 @@ export class Game {
       onBuySeeds: (vegId) => this.buySeeds(vegId),
       onBuyAnimal: (speciesId, gender) => this.buyAnimal(speciesId, gender),
       onBuyFish: (fish) => this.buyFish(fish),
+      onBuyOrEquipTractor: (tierId) => this.buyOrEquipTractor(tierId),
+      onBuyAttachment: (attachmentId) => this.buyAttachment(attachmentId),
       onSellAllProduce: () => this.sellAllProduce(),
+      onSellProduceItem: (kind, vegId) => this.sellProduceItem(kind, vegId),
       onVirtualMove: (x, y) => this.input.setVirtualMovement(x, y),
       onTouchAct: () => this.input.triggerInteract(),
       onTouchToggleBucket: () => this.input.triggerBucketToggle(),
       onTouchTogglePlow: () => this.input.triggerPlowToggle(),
+      onTouchCycleAttachment: () => this.input.triggerAttachmentCycle(),
       onTouchRideToggle: () => this.input.triggerMountToggle(),
+      onAnimalPickupToggle: () => this.input.triggerPickupToggle(),
+      onAnimalFollowToggle: () => this.input.triggerFollowToggle(),
+      onToggleAutoFence: () => this.input.triggerAutoFenceToggle(),
       onSaveGame: () => {
         void this.saveToServer(false);
       },
@@ -490,9 +674,17 @@ export class Game {
     });
     this.minimap = new Minimap();
     this.syncEquippedTool(false);
+    this.hud.setTractorOwnership(this.ownedTractors, this.ownedAttachments);
     this.hud.syncInventory(this.inventory);
     this.hud.setLocation('Meadowvale Farm');
     this.applyWeather('sunny');
+    onLangChange(() => {
+      this.hud.setWeatherLabel(tWeather(this.weather.getWeather()));
+      const farmName = this.currentUser?.farmName ?? 'Meadowvale Farm';
+      this.hud.setLocation(
+        this.inHouse ? t('hud.houseSuffix', { farm: farmName }) : farmName,
+      );
+    });
 
     this.authOverlay = new AuthOverlay((payload) => this.handleAuthenticated(payload));
     void this.authOverlay.tryRestoreSession();
@@ -522,6 +714,7 @@ export class Game {
     this.timer.dispose();
     this.effects.dispose();
     this.tireTracks.dispose();
+    this.footprints.dispose();
     this.postProcessing.dispose();
     disposeObject3D(this.scene);
     this.renderer.dispose();
@@ -557,47 +750,35 @@ export class Game {
   private advanceDay(fromBed: boolean): void {
     this.dayTimer = 0;
     this.inventory.day += 1;
+    const { withered } = this.world.advanceDay();
 
-    // Calculate daily farm production from animals, active crops, breeding sheds, and pond fish
-    let dailyGold = 0;
-    let dailyXp = 0;
+    // Gold and Farm XP are earned exclusively by selling produce to the Merchant
+    this.inventory.dailyProductionScore = 0;
 
-    for (const animal of this.animals) {
-      const spec = ANIMAL_BY_ID[animal.speciesId];
-      dailyGold += spec.dailyYieldGold;
-      dailyXp += spec.dailyXp;
-    }
-
-    const activeCrops = this.world.getActiveCropCount();
-    dailyXp += activeCrops * 2;
-
-    const pondFishCount = this.world.getPondFishCount();
-    dailyGold += pondFishCount * 5;
-    dailyXp += pondFishCount * 3;
-
-    dailyXp += this.world.sheds.length * 10;
-
-    this.inventory.gold += dailyGold;
-    this.inventory.dailyProductionScore = dailyXp;
-
-    // Periodic Traveling Merchant visits on odd days (Day 1, 3, 5, ...)
-    const merchantArrives = this.inventory.day % 2 === 1;
-    this.inventory.merchantHere = merchantArrives;
-    this.world.setMerchantPresent(merchantArrives);
+    // Keep the Traveling Merchant present every day so players can always sell produce
+    this.inventory.merchantHere = true;
+    this.world.setMerchantPresent(true);
 
     // Roll new weather for the new day
     const nextWeather = WEATHER_CYCLE[Math.floor(this.rng() * WEATHER_CYCLE.length)];
     this.applyWeather(nextWeather);
+    if (nextWeather === 'rainy') {
+      this.world.waterAllFarmland();
+    }
 
-    this.addFarmXp(dailyXp);
+    this.hud.syncInventory(this.inventory);
 
-    const rainNote = nextWeather === 'rainy' ? ' Rain watered all crops!' : '';
-    const merchantNote = merchantArrives
-      ? ' Traveling Merchant has arrived!'
-      : '';
+    const rainNote = nextWeather === 'rainy' ? t('toast.dayRain') : '';
+    const witherNote = withered > 0 ? t('toast.cropsWithered', { count: withered }) : '';
     this.hud.showToast(
-      `Day ${this.inventory.day} (${this.weather.getPreset().label})${fromBed ? ' — rested' : ''}: +${dailyGold}G & +${dailyXp} XP.${rainNote}${merchantNote}`,
-      4.5,
+      t('toast.daySummary', {
+        day: this.inventory.day,
+        weather: tWeather(nextWeather),
+        rested: fromBed ? t('toast.dayRested') : '',
+        rain: rainNote,
+        merchant: witherNote,
+      }),
+      4.8,
     );
     if (this.currentUser) {
       void this.saveToServer(true);
@@ -616,7 +797,7 @@ export class Game {
       this.scene.background = this.outdoorSkyColor;
       this.scene.fog = this.outdoorFog;
     }
-    this.hud.setWeatherLabel(preset.label);
+    this.hud.setWeatherLabel(tWeather(type));
     if (type === 'rainy') {
       this.world.waterAllFarmland();
     }
@@ -640,7 +821,6 @@ export class Game {
         );
         this.effects.spawnFloatingIcon(this.textures.heartIcon, baby.group.position.x, 1.4, baby.group.position.z);
         this.effects.spawnFloatingIcon(this.textures.sparkleIcon, shed.x, 2.2, shed.z);
-        this.addFarmXp(15);
         this.hud.showToast(
           `A ${baby.getRoleLabel()} named ${baby.name} was born at the ${ANIMAL_BY_ID[shed.speciesId].name} Shed!`,
           3.4,
@@ -747,7 +927,7 @@ export class Game {
     if (
       playAnim &&
       (changed || forcePop) &&
-      !this.tractor.isMounted() &&
+      !this.activeTractor &&
       !this.authOverlay?.isOpen()
     ) {
       this.farmer.getHandWorldPosition(this.handTemp);
@@ -823,7 +1003,7 @@ export class Game {
     );
     const animal = this.spawnAnimal(speciesId, gender, spawnPos, false);
     this.effects.spawnFloatingIcon(this.textures.heartIcon, spawnPos.x, 1.5, spawnPos.z);
-    this.addFarmXp(10);
+    this.hud.syncInventory(this.inventory);
     this.hud.showToast(`Welcome ${animal.name} (${animal.getRoleLabel()}) to the back pasture!`);
   }
 
@@ -836,8 +1016,181 @@ export class Game {
     }
     this.inventory.gold -= fish.price;
     this.world.addPondFish(fish.color);
-    this.addFarmXp(8);
+    this.hud.syncInventory(this.inventory);
     this.hud.showToast(`Stocked ${fish.name} into the fish pond!`);
+  }
+
+  private spawnTractor(
+    tierId: TractorTierId,
+    x: number,
+    z: number,
+    yaw = Math.PI * 0.5,
+    attachment: TractorAttachmentId = 'plow',
+    plowEngaged = true,
+    bucketEngaged = true,
+  ): Tractor {
+    const tr = new Tractor(x, z, tierId);
+    const y = this.world.getTerrainHeightAt(x, z);
+    tr.setTransform(x, z, yaw, y);
+    tr.setAttachment(attachment);
+    tr.plowEngaged = plowEngaged;
+    tr.bucketEngaged = bucketEngaged;
+    this.tractors.push(tr);
+    this.tractorsGroup.add(tr.group);
+    this.outdoorCollision.addBox(x, z, 1.85, 1.85, tr.colliderId);
+    return tr;
+  }
+
+  private clearTractors(): void {
+    for (const tr of this.tractors) {
+      this.outdoorCollision.removeBox(tr.colliderId);
+      this.tractorsGroup.remove(tr.group);
+    }
+    this.tractors.length = 0;
+    this.activeTractor = null;
+  }
+
+  private findNearestTractor(pos: THREE.Vector3, maxDist = 2.35): Tractor | null {
+    let best: Tractor | null = null;
+    let bestDist = maxDist;
+    for (const tr of this.tractors) {
+      if (tr === this.activeTractor) continue;
+      const d = Math.hypot(tr.group.position.x - pos.x, tr.group.position.z - pos.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = tr;
+      }
+    }
+    return best;
+  }
+
+  private findTractorParkingSpot(): { x: number; z: number } {
+    const candidates: Array<[number, number]> = [
+      [-2.8, -6.4],
+      [-5.6, -6.4],
+      [0.2, -6.4],
+      [-8.4, -6.4],
+      [-2.8, -9.2],
+      [-5.6, -9.2],
+      [0.2, -9.2],
+    ];
+    for (const [cx, cz] of candidates) {
+      const occupied = this.tractors.some(
+        (tr) => Math.hypot(tr.group.position.x - cx, tr.group.position.z - cz) < 2.2,
+      );
+      if (!occupied) return { x: cx, z: cz };
+    }
+    const idx = this.tractors.length;
+    return { x: -2.8 - (idx % 4) * 2.8, z: -6.4 - Math.floor(idx / 4) * 2.8 };
+  }
+
+  private buyOrEquipTractor(tierId: TractorTierId): void {
+    const tier = TRACTOR_BY_ID[tierId];
+    if (!tier) return;
+
+    if (this.ownedTractors.includes(tierId)) {
+      this.hud.showToast(t('toast.tractorAlreadyOwned', { name: tTractorName(tierId) }));
+      return;
+    }
+
+    const level = computeFarmLevel(this.inventory.farmXp).level;
+    if (level < tier.unlockLevel) return;
+    if (this.inventory.gold < tier.price) return;
+
+    this.inventory.gold -= tier.price;
+    this.ownedTractors.push(tierId);
+    const spot = this.findTractorParkingSpot();
+    const spawned = this.spawnTractor(tierId, spot.x, spot.z, Math.PI * 0.5, 'plow', true, true);
+    this.hud.setTractorOwnership(this.ownedTractors, this.ownedAttachments);
+    this.effects.spawnFloatingIcon(
+      this.textures.sparkleIcon,
+      spawned.group.position.x,
+      spawned.group.position.y + 2.1,
+      spawned.group.position.z,
+      1.3,
+    );
+    this.effects.spawnBurst(
+      0xffe066,
+      spawned.group.position.x,
+      spawned.group.position.y + 1.0,
+      spawned.group.position.z,
+      14,
+    );
+    this.hud.syncInventory(this.inventory);
+    this.hud.showToast(
+      t('toast.tractorBought', { name: tTractorName(tierId), rows: tier.plowRows }),
+      3.8,
+    );
+  }
+
+  private buyAttachment(attachmentId: TractorAttachmentId): void {
+    const def = ATTACHMENT_BY_ID[attachmentId];
+    if (!def) return;
+    if (this.ownedAttachments.includes(attachmentId)) {
+      if (this.activeTractor) {
+        this.activeTractor.setAttachment(attachmentId);
+        this.hud.showToast(
+          t('toast.attachmentSwitched', { name: tAttachmentName(attachmentId) }),
+        );
+      }
+      return;
+    }
+
+    const level = computeFarmLevel(this.inventory.farmXp).level;
+    if (level < def.unlockLevel) return;
+    if (this.inventory.gold < def.price) return;
+
+    this.inventory.gold -= def.price;
+    this.ownedAttachments.push(attachmentId);
+    if (this.activeTractor) {
+      this.activeTractor.setAttachment(attachmentId);
+    }
+    this.hud.setTractorOwnership(this.ownedTractors, this.ownedAttachments);
+    this.hud.syncInventory(this.inventory);
+    this.hud.showToast(
+      t('toast.attachmentBought', { name: tAttachmentName(attachmentId) }),
+      3.6,
+    );
+  }
+
+  private hideTractorPlowHighlights(): void {
+    for (const h of this.tractorPlowHighlights) {
+      h.visible = false;
+    }
+  }
+
+  private sellProduceItem(kind: 'veg' | 'fish', vegId?: VegetableId): void {
+    if (kind === 'fish') {
+      const qty = this.inventory.fish;
+      if (qty <= 0) {
+        this.hud.showToast(t('toast.nothingToSell'));
+        return;
+      }
+      const earned = qty * FISH_SELL_PRICE;
+      const xp = computeSellXp(earned);
+      this.inventory.fish = 0;
+      this.inventory.gold += earned;
+      this.addFarmXp(xp);
+      this.hud.showToast(
+        t('toast.soldItem', { count: qty, name: t('merchant.fishName'), gold: earned, xp }),
+      );
+      return;
+    }
+    if (!vegId) return;
+    const qty = this.inventory.produce[vegId] ?? 0;
+    if (qty <= 0) {
+      this.hud.showToast(t('toast.nothingToSell'));
+      return;
+    }
+    const veg = VEGETABLE_BY_ID[vegId];
+    const earned = qty * veg.sellPrice;
+    const xp = computeSellXp(earned);
+    this.inventory.produce[vegId] = 0;
+    this.inventory.gold += earned;
+    this.addFarmXp(xp);
+    this.hud.showToast(
+      t('toast.soldItem', { count: qty, name: tVeg(vegId), gold: earned, xp }),
+    );
   }
 
   private sellAllProduce(): void {
@@ -852,22 +1205,26 @@ export class Game {
       }
     }
     if (this.inventory.fish > 0) {
-      earned += this.inventory.fish * 18;
+      earned += this.inventory.fish * FISH_SELL_PRICE;
       soldItems += this.inventory.fish;
       this.inventory.fish = 0;
     }
     if (soldItems === 0) {
-      this.hud.showToast('No harvested crops or fish to sell yet!');
+      this.hud.showToast(t('toast.nothingToSell'));
       return;
     }
+    const xp = computeSellXp(earned);
     this.inventory.gold += earned;
-    this.addFarmXp(Math.max(5, Math.floor(earned / 8)));
-    this.hud.showToast(`Sold ${soldItems} items for +${earned}G!`);
+    this.addFarmXp(xp);
+    this.hud.showToast(t('toast.soldAll', { count: soldItems, gold: earned, xp }));
   }
 
   private enterHouse(): void {
     if (this.mountedAnimal) {
       this.dismountAnimal(true);
+    }
+    if (this.carriedAnimal) {
+      this.dropCarriedAnimal(true);
     }
     this.minimap.setExpanded(false);
     this.farmer.cancelFishing();
@@ -876,8 +1233,9 @@ export class Game {
     this.world.group.visible = false;
     this.animalsGroup.visible = false;
     this.wildAnimalsGroup.visible = false;
-    this.tractor.group.visible = false;
+    this.tractorsGroup.visible = false;
     this.tireTracks.group.visible = false;
+    this.footprints.group.visible = false;
     this.interior.group.visible = true;
     this.scene.background = this.indoorSkyColor;
     this.scene.fog = this.indoorFog;
@@ -895,8 +1253,9 @@ export class Game {
     this.world.group.visible = true;
     this.animalsGroup.visible = true;
     this.wildAnimalsGroup.visible = true;
-    this.tractor.group.visible = true;
+    this.tractorsGroup.visible = true;
     this.tireTracks.group.visible = true;
+    this.footprints.group.visible = true;
     this.scene.background = this.outdoorSkyColor;
     this.scene.fog = this.outdoorFog;
     this.farmer.group.position.copy(this.savedOutdoorPos);
@@ -918,14 +1277,14 @@ export class Game {
     if (payload.save) {
       this.applySaveData(payload.save);
       this.hud.showToast(
-        `Welcome back to ${payload.user.farmName} (Day ${this.inventory.day})!`,
+        t('toast.welcomeBack', { farm: payload.user.farmName, day: this.inventory.day }),
         3.4,
       );
     } else {
       this.resetToFreshFarm();
       this.hud.setLocation(payload.user.farmName);
       this.hud.showToast(
-        `Welcome to ${payload.user.farmName}, ${payload.user.username}!`,
+        t('toast.welcomeNew', { farm: payload.user.farmName, user: payload.user.username }),
         3.4,
       );
       void this.saveToServer(true);
@@ -1007,6 +1366,10 @@ export class Game {
       this.mountedAnimal.setMounted(false);
       this.mountedAnimal = null;
     }
+    if (this.carriedAnimal) {
+      this.carriedAnimal.setCarried(false);
+      this.carriedAnimal = null;
+    }
     this.minimap.setExpanded(false);
     this.farmer.cancelFishing();
     this.hud.closeAllModals();
@@ -1016,19 +1379,21 @@ export class Game {
       this.world.group.visible = true;
       this.animalsGroup.visible = true;
       this.wildAnimalsGroup.visible = true;
-      this.tractor.group.visible = true;
+      this.tractorsGroup.visible = true;
       this.tireTracks.group.visible = true;
+    this.footprints.group.visible = true;
     }
 
     this.tamedWildIds.clear();
     this.clearWildAnimals();
     this.tireTracks.reset();
+    this.footprints.reset();
 
-    this.inventory.gold = 140;
-    this.inventory.wood = 10;
+    this.inventory.gold = 0;
+    this.inventory.wood = 0;
     this.inventory.stone = 0;
     this.inventory.fish = 0;
-    this.inventory.fences = 2;
+    this.inventory.fences = 0;
     this.inventory.sheds = 0;
     this.inventory.pavers = 0;
     this.inventory.waterLevel = 10;
@@ -1047,17 +1412,15 @@ export class Game {
     this.world.setMerchantPresent(true);
     this.applyWeather('sunny');
 
-    this.tractor.setMounted(false);
-    this.tractor.plowEngaged = true;
-    this.tractor.bucketEngaged = true;
-    this.tractor.setTransform(-2.8, -6.4, Math.PI * 0.5);
-    this.outdoorCollision.removeBox(this.tractor.colliderId);
-    this.outdoorCollision.addBox(-2.8, -6.4, 1.85, 1.85, this.tractor.colliderId);
+    this.clearTractors();
+    this.ownedTractors = [];
+    this.ownedAttachments = ['plow'];
 
     this.farmer.group.position.set(0, 0, 0.5);
     this.savedOutdoorPos.set(-6.5, 0, -1.6);
-    this.replaceAnimals(this.createStarterAnimals());
+    this.replaceAnimals([]);
 
+    this.hud.setTractorOwnership(this.ownedTractors, this.ownedAttachments);
     this.hud.syncInventory(this.inventory);
     this.hud.setLocation(this.currentUser?.farmName ?? 'Meadowvale Farm');
     this.cameraRig.snapTo(this.farmer.group.position);
@@ -1065,6 +1428,17 @@ export class Game {
 
   private getSaveData(): SaveData {
     const worldState = this.world.exportWorldState();
+    const primaryTr = this.activeTractor ?? this.tractors[0];
+    const tractorsData: SavedTractorInstance[] = this.tractors.map((tr) => ({
+      tierId: tr.getTierId(),
+      x: tr.group.position.x,
+      z: tr.group.position.z,
+      yaw: tr.getYaw(),
+      mounted: tr === this.activeTractor,
+      plowEngaged: tr.plowEngaged,
+      bucketEngaged: tr.bucketEngaged,
+      attachment: tr.attachment,
+    }));
     return {
       version: 1,
       worldSeed: worldState.worldSeed,
@@ -1081,13 +1455,17 @@ export class Game {
         z: this.savedOutdoorPos.z,
       },
       tractor: {
-        x: this.tractor.group.position.x,
-        z: this.tractor.group.position.z,
-        yaw: this.tractor.getYaw(),
-        mounted: this.tractor.isMounted(),
-        plowEngaged: this.tractor.plowEngaged,
-        bucketEngaged: this.tractor.bucketEngaged,
+        x: primaryTr ? primaryTr.group.position.x : -2.8,
+        z: primaryTr ? primaryTr.group.position.z : -6.4,
+        yaw: primaryTr ? primaryTr.getYaw() : Math.PI * 0.5,
+        mounted: this.activeTractor !== null,
+        plowEngaged: primaryTr ? primaryTr.plowEngaged : true,
+        bucketEngaged: primaryTr ? primaryTr.bucketEngaged : true,
+        activeTractorId: primaryTr ? primaryTr.getTierId() : 'compact',
+        ownedTractors: [...this.ownedTractors],
       },
+      tractors: tractorsData,
+      ownedAttachments: [...this.ownedAttachments],
       inventory: {
         ...this.inventory,
         seeds: { ...this.inventory.seeds },
@@ -1097,6 +1475,7 @@ export class Game {
       placedFences: worldState.placedFences,
       placedPavers: worldState.placedPavers,
       clearedTerrainTiles: worldState.clearedTerrainTiles,
+      dugPondTiles: worldState.dugPondTiles,
       sheds: worldState.sheds,
       choppedTrees: worldState.choppedTrees,
       clearedProps: worldState.clearedProps,
@@ -1112,6 +1491,7 @@ export class Game {
         isBaby: a.isBaby,
         babyTimer: a.getBabyGrowthTimer(),
         friendliness: a.friendliness,
+        following: a.following,
       })),
       extraPondFish: worldState.extraPondFish,
     };
@@ -1121,6 +1501,10 @@ export class Game {
     if (this.mountedAnimal) {
       this.mountedAnimal.setMounted(false);
       this.mountedAnimal = null;
+    }
+    if (this.carriedAnimal) {
+      this.carriedAnimal.setCarried(false);
+      this.carriedAnimal = null;
     }
     this.minimap.setExpanded(false);
     this.hud.closeAllModals();
@@ -1153,9 +1537,19 @@ export class Game {
     }
     this.clearWildAnimals();
     this.tireTracks.reset();
+    this.footprints.reset();
 
-    const focusX = save.tractor.mounted ? save.tractor.x : save.playerPos.x;
-    const focusZ = save.tractor.mounted ? save.tractor.z : save.playerPos.z;
+    const mountedSaved = save.tractors?.find((tInst) => tInst.mounted);
+    const focusX = mountedSaved
+      ? mountedSaved.x
+      : save.tractor.mounted
+        ? save.tractor.x
+        : save.playerPos.x;
+    const focusZ = mountedSaved
+      ? mountedSaved.z
+      : save.tractor.mounted
+        ? save.tractor.z
+        : save.playerPos.z;
     this.world.loadWorldState(
       {
         worldSeed: save.worldSeed,
@@ -1163,6 +1557,7 @@ export class Game {
         placedFences: save.placedFences,
         placedPavers: save.placedPavers,
         clearedTerrainTiles: save.clearedTerrainTiles,
+        dugPondTiles: save.dugPondTiles,
         sheds: save.sheds,
         choppedTrees: save.choppedTrees,
         clearedProps: save.clearedProps,
@@ -1173,27 +1568,72 @@ export class Game {
     );
     this.world.setMerchantPresent(this.inventory.merchantHere);
 
-    // Restore tractor state
-    this.tractor.plowEngaged = save.tractor.plowEngaged;
-    this.tractor.bucketEngaged = save.tractor.bucketEngaged;
-    const tractorY = this.world.getTerrainHeightAt(save.tractor.x, save.tractor.z);
-    this.tractor.setTransform(save.tractor.x, save.tractor.z, save.tractor.yaw, tractorY);
-    this.outdoorCollision.removeBox(this.tractor.colliderId);
-    if (save.tractor.mounted && !save.inHouse) {
-      this.tractor.setMounted(true);
-    } else {
-      this.tractor.setMounted(false);
-      this.outdoorCollision.addBox(
-        save.tractor.x,
-        save.tractor.z,
-        1.85,
-        1.85,
-        this.tractor.colliderId,
-      );
+    // Restore owned attachments & all physical tractor instances (with legacy fallback)
+    const savedAtts = save.ownedAttachments?.filter((a) => a in ATTACHMENT_BY_ID) ?? [];
+    this.ownedAttachments = Array.from(new Set<TractorAttachmentId>(['plow', ...savedAtts]));
+
+    this.clearTractors();
+    const ownedSet = new Set<TractorTierId>();
+    if (Array.isArray(save.tractors)) {
+      for (const inst of save.tractors) {
+        if (!(inst.tierId in TRACTOR_BY_ID)) continue;
+        ownedSet.add(inst.tierId);
+        const att =
+          inst.attachment && this.ownedAttachments.includes(inst.attachment)
+            ? inst.attachment
+            : 'plow';
+        const tr = this.spawnTractor(
+          inst.tierId,
+          inst.x,
+          inst.z,
+          inst.yaw,
+          att,
+          inst.plowEngaged,
+          inst.bucketEngaged,
+        );
+        if (inst.mounted && !save.inHouse && !this.activeTractor) {
+          this.activeTractor = tr;
+          tr.setMounted(true);
+          this.outdoorCollision.removeBox(tr.colliderId);
+        }
+      }
+    } else if (save.tractor) {
+      // Backwards-compatible single-tractor save upgrade
+      const legacyOwned =
+        save.tractor.ownedTractors?.filter((id) => id in TRACTOR_BY_ID) ?? [];
+      for (const id of legacyOwned) ownedSet.add(id);
+      if (ownedSet.size > 0) {
+        const activeTier: TractorTierId =
+          save.tractor.activeTractorId && save.tractor.activeTractorId in TRACTOR_BY_ID
+            ? save.tractor.activeTractorId
+            : Array.from(ownedSet)[0];
+        const primary = this.spawnTractor(
+          activeTier,
+          save.tractor.x,
+          save.tractor.z,
+          save.tractor.yaw,
+          'plow',
+          save.tractor.plowEngaged,
+          save.tractor.bucketEngaged,
+        );
+        if (save.tractor.mounted && !save.inHouse) {
+          this.activeTractor = primary;
+          primary.setMounted(true);
+          this.outdoorCollision.removeBox(primary.colliderId);
+        }
+        for (const tierId of ownedSet) {
+          if (tierId === activeTier) continue;
+          const spot = this.findTractorParkingSpot();
+          this.spawnTractor(tierId, spot.x, spot.z, Math.PI * 0.5, 'plow', true, true);
+        }
+      }
     }
+    this.ownedTractors = Array.from(ownedSet);
+    this.hud.setTractorOwnership(this.ownedTractors, this.ownedAttachments);
 
     // Restore animals
     const rand = createSeededRandom(save.worldSeed ^ 7788);
+    let restoredFollower = false;
     const loadedAnimals = save.animals.map((a) => {
       const animal = new FarmAnimal({
         name: a.name,
@@ -1207,6 +1647,10 @@ export class Game {
         friendliness: a.friendliness ?? 25,
       });
       animal.restorePositionAndGrowth(a.x, a.z, a.babyTimer);
+      if (a.following && animal.canFollow() && !restoredFollower) {
+        animal.following = true;
+        restoredFollower = true;
+      }
       return animal;
     });
     this.replaceAnimals(loadedAnimals);
@@ -1221,8 +1665,9 @@ export class Game {
       this.world.group.visible = false;
       this.animalsGroup.visible = false;
       this.wildAnimalsGroup.visible = false;
-      this.tractor.group.visible = false;
+      this.tractorsGroup.visible = false;
       this.tireTracks.group.visible = false;
+    this.footprints.group.visible = false;
       this.interior.group.visible = true;
       this.scene.background = this.indoorSkyColor;
       this.scene.fog = this.indoorFog;
@@ -1233,8 +1678,9 @@ export class Game {
       this.world.group.visible = true;
       this.animalsGroup.visible = true;
       this.wildAnimalsGroup.visible = true;
-      this.tractor.group.visible = true;
+      this.tractorsGroup.visible = true;
       this.tireTracks.group.visible = true;
+    this.footprints.group.visible = true;
       this.scene.background = this.outdoorSkyColor;
       this.scene.fog = this.outdoorFog;
       const playerY = this.world.getTerrainHeightAt(save.playerPos.x, save.playerPos.z);
@@ -1244,8 +1690,8 @@ export class Game {
     }
 
     this.hud.syncInventory(this.inventory);
-    const snapPos = this.tractor.isMounted()
-      ? this.tractor.group.position
+    const snapPos = this.activeTractor
+      ? this.activeTractor.group.position
       : this.farmer.group.position;
     this.cameraRig.snapTo(snapPos);
   }
@@ -1256,12 +1702,12 @@ export class Game {
     try {
       await saveGameState(this.getSaveData());
       if (!silent) {
-        this.hud.showToast(`Saved ${this.currentUser.farmName}!`, 2.4);
+        this.hud.showToast(t('toast.saved', { farm: this.currentUser.farmName }), 2.4);
       }
     } catch (err) {
       if (!silent) {
         const msg = err instanceof Error ? err.message : 'Save failed';
-        this.hud.showToast(`Save error: ${msg}`, 3.0);
+        this.hud.showToast(t('toast.saveError', { msg }), 3.0);
       }
     } finally {
       this.saveInFlight = false;
@@ -1283,11 +1729,11 @@ export class Game {
     let prompt: string | null = null;
 
     if (this.interior.isNearWorkbench(pos)) {
-      prompt = '[E] Open Crafting Workbench (Fences & Sheds)';
+      prompt = t('prompt.workbench');
     } else if (this.interior.isNearBed(pos)) {
-      prompt = '[E] Sleep Until Morning (Next Day & Daily Production)';
+      prompt = t('prompt.bed');
     } else if (this.interior.isNearExit(pos)) {
-      prompt = '[E] Exit to Farm';
+      prompt = t('prompt.exitHouse');
     }
 
     this.hud.setPrompt(modalOpen ? null : prompt);
@@ -1303,20 +1749,29 @@ export class Game {
   }
 
   private handleBucketHarvests(
-    hits: Array<{ kind: 'rock' | 'bush' | 'wildflower' | 'tree' | 'stump' | 'snowdrift'; x: number; z: number }>,
+    hits: Array<{
+      kind: 'rock' | 'bush' | 'wildflower' | 'tree' | 'stump' | 'snowdrift' | 'fence';
+      x: number;
+      z: number;
+    }>,
+    tractor: Tractor,
   ): void {
-    this.tractor.triggerScoopJolt();
+    tractor.triggerScoopJolt();
 
     let stoneGain = 0;
     let woodGain = 0;
+    let fenceGain = 0;
     let seedGainName: string | null = null;
     let seedGainCount = 0;
     let xpGain = 0;
-    const fwd = this.tractor.getForwardXZ();
+    const fwd = tractor.getForwardXZ();
 
     for (const hit of hits) {
       const hy = this.world.getTerrainHeightAt(hit.x, hit.z);
-      if (hit.kind === 'rock') {
+      if (hit.kind === 'fence') {
+        fenceGain += 1;
+        this.effects.spawnBurst(0x9c6c41, hit.x, hy + 0.45, hit.z, 8);
+      } else if (hit.kind === 'rock') {
         stoneGain += 2;
         xpGain += 3;
         this.effects.spawnBurst(0x9aa2ab, hit.x, hy + 0.45, hit.z, 8);
@@ -1360,13 +1815,11 @@ export class Game {
 
     this.inventory.stone += stoneGain;
     this.inventory.wood += woodGain;
-    if (xpGain > 0) {
-      this.addFarmXp(xpGain);
-    } else {
-      this.hud.syncInventory(this.inventory);
-    }
+    this.inventory.fences += fenceGain;
+    this.hud.syncInventory(this.inventory);
 
     const parts: string[] = [];
+    if (fenceGain > 0) parts.push(`+${fenceGain} Fence${fenceGain > 1 ? 's' : ''}`);
     if (stoneGain > 0) parts.push(`+${stoneGain} Stone`);
     if (woodGain > 0) parts.push(`+${woodGain} Wood`);
     if (seedGainCount > 0 && seedGainName) {
@@ -1377,33 +1830,125 @@ export class Game {
     }
   }
 
-  private mountTractor(): void {
-    if (this.mountedAnimal) return;
-    this.tractor.setMounted(true);
-    this.outdoorCollision.removeBox(this.tractor.colliderId);
-    this.tractor.getSeatWorldPosition(this.seatTemp);
-    this.farmer.setSeatedPose(this.seatTemp, this.tractor.getFacingDirection());
+  private mountTractor(tractor: Tractor): void {
+    if (this.mountedAnimal || this.activeTractor) return;
+    if (this.carriedAnimal) {
+      this.dropCarriedAnimal(true);
+    }
+    this.farmer.cancelFishing();
+    this.activeTractor = tractor;
+    tractor.setMounted(true);
+    this.outdoorCollision.removeBox(tractor.colliderId);
+    tractor.getSeatWorldPosition(this.seatTemp);
+    this.farmer.setSeatedPose(this.seatTemp, tractor.getFacingDirection());
     this.hud.showToast(
-      'Driving Tractor! [Q] Front Bucket · [F / Space] 2-Row Plow · [E] Exit',
+      t('toast.drivingTractor', {
+        name: tTractorName(tractor.getTierId()),
+        att: tAttachmentName(tractor.attachment),
+      }),
       3.8,
     );
   }
 
   private dismountTractor(): void {
-    this.tractor.setMounted(false);
-    const tx = this.tractor.group.position.x;
-    const tz = this.tractor.group.position.z;
-    this.outdoorCollision.addBox(tx, tz, 1.85, 1.85, this.tractor.colliderId);
-    const exitPos = this.tractor.findDismountPosition(this.outdoorCollision);
+    const tractor = this.activeTractor;
+    if (!tractor) return;
+    tractor.setMounted(false);
+    this.activeTractor = null;
+    const tx = tractor.group.position.x;
+    const tz = tractor.group.position.z;
+    this.outdoorCollision.addBox(tx, tz, 1.85, 1.85, tractor.colliderId);
+    const exitPos = tractor.findDismountPosition(this.outdoorCollision);
     exitPos.y = this.world.getTerrainHeightAt(exitPos.x, exitPos.z);
     this.farmer.group.position.copy(exitPos);
-    this.hud.showToast('Parked Tractor');
+    this.hud.showToast(t('toast.parkedTractor', { name: tTractorName(tractor.getTierId()) }));
+  }
+
+  private pickUpAnimal(animal: FarmAnimal): void {
+    if (this.activeTractor || this.mountedAnimal || this.carriedAnimal) return;
+    if (!animal.canPickUp()) {
+      this.hud.showToast(
+        t('toast.need60Carry', { name: animal.name, val: animal.friendliness }),
+      );
+      return;
+    }
+    this.farmer.cancelFishing();
+    animal.following = false;
+    animal.setCarried(true);
+    this.carriedAnimal = animal;
+    this.effects.spawnFloatingIcon(
+      this.textures.heartIcon,
+      animal.group.position.x,
+      animal.group.position.y + 1.4,
+      animal.group.position.z,
+    );
+    this.hud.showToast(t('toast.pickedUpAnimal', { name: animal.name }), 2.8);
+  }
+
+  private dropCarriedAnimal(silent = false): void {
+    const animal = this.carriedAnimal;
+    if (!animal) return;
+    const f = this.farmer.getFacing();
+    const ox = f === 'left' ? -0.9 : f === 'right' ? 0.9 : 0;
+    const oz = f === 'up' ? -0.9 : f === 'down' ? 0.9 : 0;
+    let dropX = this.farmer.group.position.x + ox;
+    let dropZ = this.farmer.group.position.z + oz;
+    if (this.outdoorCollision.isPointBlocked(dropX, dropZ, 0.35)) {
+      dropX = this.farmer.group.position.x;
+      dropZ = this.farmer.group.position.z;
+    }
+    const dropY = this.world.getTerrainHeightAt(dropX, dropZ);
+    animal.setCarried(false);
+    animal.group.position.set(dropX, dropY, dropZ);
+    animal.setHomePosition(new THREE.Vector3(dropX, dropY, dropZ));
+    this.carriedAnimal = null;
+    if (!silent) {
+      this.effects.spawnBurst(0xffe066, dropX, dropY + 0.35, dropZ, 6);
+      this.hud.showToast(t('toast.droppedAnimal', { name: animal.name }), 2.8);
+    }
+  }
+
+  private toggleFollowAnimal(animal: FarmAnimal): void {
+    if (!animal.canFollow()) {
+      this.hud.showToast(
+        t('toast.need100Follow', { name: animal.name, val: animal.friendliness }),
+      );
+      return;
+    }
+    if (animal.following) {
+      animal.following = false;
+      animal.setHomePosition(animal.group.position);
+      this.hud.showToast(t('toast.animalStay', { name: animal.name }), 2.6);
+      return;
+    }
+    // Only one companion follows at a time
+    for (const other of this.animals) {
+      if (other !== animal && other.following) {
+        other.following = false;
+        other.setHomePosition(other.group.position);
+      }
+    }
+    if (this.carriedAnimal === animal) {
+      this.dropCarriedAnimal(true);
+    }
+    animal.following = true;
+    this.effects.spawnFloatingIcon(
+      this.textures.heartIcon,
+      animal.group.position.x,
+      animal.group.position.y + 1.55,
+      animal.group.position.z,
+    );
+    this.hud.showToast(t('toast.animalFollow', { name: animal.name }), 3.0);
   }
 
   private mountAnimal(animal: FarmAnimal): void {
-    if (this.tractor.isMounted() || this.mountedAnimal) return;
+    if (this.activeTractor || this.mountedAnimal) return;
+    if (this.carriedAnimal) {
+      this.dropCarriedAnimal(true);
+    }
     if (!animal.canMount()) return;
     this.farmer.cancelFishing();
+    animal.following = false;
     this.mountedAnimal = animal;
     animal.setMounted(true);
     animal.getRiderSeatPosition(this.seatTemp);
@@ -1414,10 +1959,8 @@ export class Game {
       animal.group.position.y + 1.65,
       animal.group.position.z,
     );
-    this.hud.showToast(
-      `Riding ${animal.name} (${animal.getRoleLabel()})! [F] or [E] to Dismount`,
-      3.0,
-    );
+    const role = tAnimalRole(animal.speciesId, animal.gender, animal.isBaby);
+    this.hud.showToast(t('toast.riding', { name: animal.name, role }), 3.0);
   }
 
   private dismountAnimal(silent = false): void {
@@ -1429,7 +1972,7 @@ export class Game {
     exitPos.y = this.world.getTerrainHeightAt(exitPos.x, exitPos.z);
     this.farmer.group.position.copy(exitPos);
     if (!silent) {
-      this.hud.showToast(`Dismounted ${animal.name}`);
+      this.hud.showToast(t('toast.dismounted', { name: animal.name }));
     }
   }
 
@@ -1441,7 +1984,8 @@ export class Game {
     this.shedPreview.visible = false;
     this.paverPreview.visible = false;
 
-    const prompt = `Riding ${animal.name} (${animal.getRoleLabel()}) · [F] / [E] Dismount`;
+    const role = tAnimalRole(animal.speciesId, animal.gender, animal.isBaby);
+    const prompt = t('prompt.ridingAnimal', { name: animal.name, role });
     this.hud.setPrompt(modalOpen ? null : prompt);
     if (modalOpen) return;
 
@@ -1451,12 +1995,12 @@ export class Game {
   }
 
   private updateAnimalInfoPopup(focusPos: THREE.Vector3, modalOpen: boolean): void {
-    if (modalOpen || this.inHouse || this.tractor.isMounted()) {
+    if (modalOpen || this.inHouse || this.activeTractor) {
       this.hud.setAnimalInfo(null);
       return;
     }
 
-    let target: FarmAnimal | null = this.mountedAnimal;
+    let target: FarmAnimal | null = this.mountedAnimal ?? this.carriedAnimal;
     if (!target) {
       let bestDist = 3.2;
       for (const a of this.animals) {
@@ -1486,33 +2030,51 @@ export class Game {
       return;
     }
 
-    const spec = ANIMAL_BY_ID[target.speciesId];
+    const speciesName = tAnimalSpecies(target.speciesId);
+    const roleLabel = tAnimalRole(target.speciesId, target.gender, target.isBaby);
     const isMounted = target === this.mountedAnimal;
+    const isCarried = target === this.carriedAnimal;
     const rideReady = target.canMount();
-    let hint = 'Pet [E] (+15 ♥) · Feed Seeds [4] (+25 ♥)';
+    const canPickUp = !isMounted && !target.isWild && (isCarried || target.canPickUp());
+    const canFollow = !isMounted && !target.isWild && target.canFollow();
+    const isFollowing = target.following;
+
+    let hint = t('animal.hintDefault');
     if (isMounted) {
-      hint = 'Riding! Press [F] to Dismount';
+      hint = t('animal.hintRiding');
+    } else if (isCarried) {
+      hint = t('animal.hintCarrying');
     } else if (target.isWild) {
-      hint = 'Calm [E] with Hand [1] · Feed Seeds [4]';
+      hint = t('animal.hintWild');
+    } else if (isFollowing) {
+      hint = t('animal.hintFollowing');
     } else if (rideReady) {
-      hint = 'Ready to Ride! Press [F]';
+      hint = t('animal.hintRideReady');
+    } else if (canFollow) {
+      hint = t('animal.hintFollowReady');
+    } else if (canPickUp) {
+      hint = t('animal.hintCarryReady');
     } else if (target.isRideableSpecies() && target.isBaby) {
-      hint = 'Rideable when grown (100 ♥) · Pet [E] / Feed [4]';
+      hint = t('animal.hintRideBaby');
     } else if (target.isRideableSpecies()) {
-      hint = 'Rideable at 100 Friendliness · Pet [E] / Feed [4]';
+      hint = t('animal.hintRideNeed100');
     }
 
     this.hud.setAnimalInfo({
-      name: target.isWild ? `Wild ${spec.name}` : target.name,
-      speciesName: spec.name,
-      roleLabel: target.getRoleLabel(),
-      stageLabel: target.isWild ? 'Wild' : target.isBaby ? 'Baby' : 'Adult',
+      name: target.isWild ? t('animal.wildName', { species: speciesName }) : target.name,
+      speciesName,
+      roleLabel,
+      stageKind: target.isWild ? 'wild' : target.isBaby ? 'baby' : 'adult',
       isWild: target.isWild,
       friendliness: target.friendliness,
       tameProgress: target.tameProgress,
       tameRequired: target.tameRequired,
       rideReady,
       isMounted,
+      canPickUp,
+      isCarried,
+      canFollow,
+      isFollowing,
       hint,
     });
   }
@@ -1581,44 +2143,65 @@ export class Game {
         animal.group.position.z,
         1.2,
       );
-      this.hud.showToast(
-        `${animal.name} reached 100 Friendliness! Press [F] to ride!`,
-        3.6,
-      );
+      this.hud.showToast(t('toast.reached100Ride', { name: animal.name }), 3.6);
     } else if (res.gained > 0) {
       this.hud.showToast(
-        `Fed ${fedLabel} to ${animal.name}! Friendliness ${res.value}/100 (+${res.gained} ♥)`,
+        t('toast.feedGain', { item: fedLabel, name: animal.name, val: res.value, gain: res.gained }),
       );
     } else {
-      this.hud.showToast(
-        `${animal.name} loved the ${fedLabel}! (Max Friendliness 100/100 ♥)`,
-      );
+      this.hud.showToast(t('toast.feedMax', { name: animal.name, item: fedLabel }));
     }
     return true;
   }
 
-  private updateTractorPromptAndActions(modalOpen: boolean): void {
+  private updateTractorPromptAndActions(modalOpen: boolean, tractor: Tractor): void {
     this.tileHighlight.visible = false;
     this.fencePreview.visible = false;
     this.shedPreview.visible = false;
     this.paverPreview.visible = false;
 
-    const plowTiles = this.tractor.getPlowTiles();
-    for (let i = 0; i < 2; i++) {
-      this.tractorPlowHighlights[i].visible = this.tractor.plowEngaged;
-      const py = this.world.getTerrainHeightAt(plowTiles[i].tileX, plowTiles[i].tileZ);
-      this.tractorPlowHighlights[i].position.set(plowTiles[i].tileX, py + 0.035, plowTiles[i].tileZ);
-      this.world.alignObjectToSlope(
-        this.tractorPlowHighlights[i],
-        plowTiles[i].tileX,
-        plowTiles[i].tileZ,
-        0,
-      );
+    if (tractor.attachment === 'backhoe') {
+      const digTile = tractor.getBackhoeTile();
+      for (let i = 0; i < this.tractorPlowHighlights.length; i++) {
+        const mesh = this.tractorPlowHighlights[i];
+        if (i === 0) {
+          mesh.visible = true;
+          const py = this.world.getTerrainHeightAt(digTile.tileX, digTile.tileZ);
+          mesh.position.set(digTile.tileX, py + 0.035, digTile.tileZ);
+          this.world.alignObjectToSlope(mesh, digTile.tileX, digTile.tileZ, 0);
+        } else {
+          mesh.visible = false;
+        }
+      }
+    } else {
+      const plowTiles = tractor.getPlowTiles();
+      for (let i = 0; i < this.tractorPlowHighlights.length; i++) {
+        const mesh = this.tractorPlowHighlights[i];
+        const tile = plowTiles[i];
+        if (!tile || !tractor.plowEngaged) {
+          mesh.visible = false;
+          continue;
+        }
+        mesh.visible = true;
+        const py = this.world.getTerrainHeightAt(tile.tileX, tile.tileZ);
+        mesh.position.set(tile.tileX, py + 0.035, tile.tileZ);
+        this.world.alignObjectToSlope(mesh, tile.tileX, tile.tileZ, 0);
+      }
     }
 
-    const bucketState = this.tractor.bucketEngaged ? 'ON' : 'OFF';
-    const plowState = this.tractor.plowEngaged ? 'ON' : 'OFF';
-    const prompt = `[E] Exit · [Q] Front Bucket: ${bucketState} · [F / Space] 2-Row Plow: ${plowState}`;
+    const bucketState = tractor.bucketEngaged ? 'ON' : 'OFF';
+    const attName = tAttachmentName(tractor.attachment);
+    const rearState =
+      tractor.attachment === 'backhoe'
+        ? t('hud.digPond')
+        : tractor.plowEngaged
+          ? 'ON'
+          : 'OFF';
+    const prompt = t('prompt.tractorBar', {
+      bucket: bucketState,
+      att: attName,
+      plow: rearState,
+    });
     this.hud.setPrompt(modalOpen ? null : prompt);
 
     if (modalOpen) return;
@@ -1628,22 +2211,52 @@ export class Game {
       return;
     }
 
+    if (this.input.consumeAttachmentCycle()) {
+      if (this.ownedAttachments.length <= 1) {
+        this.hud.showToast(t('toast.noOtherAttachments'), 2.8);
+      } else {
+        const idx = this.ownedAttachments.indexOf(tractor.attachment);
+        const next = this.ownedAttachments[(idx + 1) % this.ownedAttachments.length];
+        tractor.setAttachment(next);
+        this.hud.showToast(
+          t('toast.attachmentSwitched', { name: tAttachmentName(next) }),
+          2.6,
+        );
+      }
+      return;
+    }
+
     if (this.input.consumeBucketToggle()) {
-      this.tractor.bucketEngaged = !this.tractor.bucketEngaged;
+      tractor.bucketEngaged = !tractor.bucketEngaged;
       this.hud.showToast(
-        this.tractor.bucketEngaged
-          ? 'Front Loader Bucket: LOWERED (Scooping rocks, bushes, flowers & trees)'
+        tractor.bucketEngaged
+          ? 'Front Loader Bucket: LOWERED (Scooping rocks, bushes, fences & trees)'
           : 'Front Loader Bucket: RAISED (Stowed)',
       );
       return;
     }
 
     if (this.input.consumePlowToggle()) {
-      this.tractor.plowEngaged = !this.tractor.plowEngaged;
+      if (tractor.attachment === 'backhoe') {
+        const digTile = tractor.getBackhoeTile();
+        tractor.triggerBackhoeDig();
+        const res = this.world.digPondAt(digTile.tileX, digTile.tileZ);
+        if (res.dug) {
+          this.effects.spawnBurst(0x6d5034, digTile.tileX, res.y + 0.25, digTile.tileZ, 10);
+          this.effects.spawnWaterRipple(digTile.tileX, res.y + 0.04, digTile.tileZ);
+          this.effects.spawnBurst(0x88dcff, digTile.tileX, res.y + 0.18, digTile.tileZ, 7);
+          this.hud.showToast(t('toast.dugPond'), 2.8);
+        } else {
+          this.hud.showToast(t('toast.cannotDigPond'), 2.2);
+        }
+        return;
+      }
+
+      tractor.plowEngaged = !tractor.plowEngaged;
       this.hud.showToast(
-        this.tractor.plowEngaged
-          ? 'Tractor 2-Row Plow: ENGAGED'
-          : 'Tractor 2-Row Plow: RAISED (Driving only)',
+        tractor.plowEngaged
+          ? `${attName}: ENGAGED`
+          : `${attName}: RAISED (Driving only)`,
       );
     }
   }
@@ -1653,7 +2266,7 @@ export class Game {
     const tool = this.hud.getSelectedTool();
     const { tileX, tileZ } = this.farmer.getTargetTile();
     const plot = this.world.getFarmlandAt(tileX, tileZ);
-    const nearTractor = this.tractor.isNear(pos, 2.2);
+    const nearTractor = this.findNearestTractor(pos, 2.35);
     const nearAnimal = this.findNearestAnimal(pos, 1.75);
     const nearRideableAnimal =
       nearAnimal && nearAnimal.canMount()
@@ -1662,7 +2275,10 @@ export class Game {
             const candidate = this.findNearestAnimal(pos, 2.25);
             return candidate && candidate.canMount() ? candidate : null;
           })();
-    this.hud.setAnimalRideTouchState(Boolean(nearRideableAnimal), false);
+    this.hud.setAnimalRideTouchState(Boolean(nearRideableAnimal || nearTractor), false);
+    const nearFence =
+      this.world.findPlacedFenceNear(tileX, tileZ, 0.72) ??
+      this.world.findPlacedFenceNear(pos.x, pos.z, 1.25);
     const nearWild = this.findNearestWildAnimal(pos, 2.15);
     const nearTree =
       this.world.findTreeNear(tileX, tileZ, 1.45) ?? this.world.findTreeNear(pos.x, pos.z, 1.65);
@@ -1717,14 +2333,16 @@ export class Game {
     }
 
     let prompt: string | null = null;
-    if (nearDoor) {
-      prompt = '[E] Enter Farmhouse';
+    if (this.carriedAnimal) {
+      prompt = t('prompt.carryingAnimal', { name: this.carriedAnimal.name });
+    } else if (nearDoor) {
+      prompt = t('prompt.enterHouse');
     } else if (nearTractor) {
-      prompt = '[E] Drive Tractor (2-Row Plow)';
+      prompt = t('prompt.driveTractor', { name: tTractorName(nearTractor.getTierId()) });
     } else if (nearMerchant && tool === 'hand') {
-      prompt = '[E] Trade with Traveling Merchant';
+      prompt = t('prompt.tradeMerchant');
     } else if (nearBin && tool === 'hand') {
-      prompt = '[E] Shipping Bin — Sell Harvested Crops & Fish';
+      prompt = t('prompt.shippingBin');
     } else if (nearShed && tool === 'hand') {
       if (nearShed.speciesId) {
         const counts = this.countSpeciesGenders(nearShed.speciesId);
@@ -1744,6 +2362,8 @@ export class Game {
       } else if (nearAnimal) {
         const rideHint = nearAnimal.canMount() ? ' · [F] Ride!' : '';
         prompt = `[E] Pet ${nearAnimal.name} (♥ ${nearAnimal.friendliness}/100)${rideHint}`;
+      } else if (nearFence) {
+        prompt = t('prompt.pickUpFence');
       } else if (plot?.cropId) {
         const veg = VEGETABLE_BY_ID[plot.cropId];
         prompt =
@@ -1756,6 +2376,8 @@ export class Game {
     } else if (tool === 'axe') {
       if (nearTree) {
         prompt = `[E] Chop Tree (${nearTree.hp} hit${nearTree.hp > 1 ? 's' : ''} left)`;
+      } else if (nearFence) {
+        prompt = t('prompt.pickUpFence');
       }
     } else if (tool === 'shovel') {
       if (this.world.canTillAt(tileX, tileZ)) {
@@ -1794,7 +2416,9 @@ export class Game {
         prompt = '[E] Refill Watering Can';
       }
     } else if (tool === 'fence') {
-      if (this.inventory.fences <= 0) {
+      if (nearFence && nearFence.tileX === tileX && nearFence.tileZ === tileZ) {
+        prompt = t('prompt.pickUpFence');
+      } else if (this.inventory.fences <= 0) {
         prompt = 'No Fences — craft inside Farmhouse (2 Wood -> 1 Fence)';
       } else if (this.world.canPlaceFenceAt(tileX, tileZ, pos)) {
         prompt = `[E] Place Fence (${this.inventory.fences} left)`;
@@ -1824,14 +2448,102 @@ export class Game {
     this.hud.setPrompt(modalOpen ? null : prompt);
     if (modalOpen) return;
 
+    if (this.input.consumeAutoFenceToggle()) {
+      if (tool === 'fence') {
+        if (!this.autoFenceMode) {
+          if (this.inventory.fences <= 0) {
+            this.hud.showToast(t('toast.autoFenceOutOfFences'));
+          } else {
+            this.autoFenceMode = true;
+            this.autoFencePendingTile = {
+              tileX: Math.floor(pos.x) + 0.5,
+              tileZ: Math.floor(pos.z) + 0.5,
+            };
+            this.hud.setAutoFenceState(true, true);
+            this.hud.showToast(t('toast.autoFenceOn'), 2.8);
+          }
+        } else {
+          this.autoFenceMode = false;
+          this.autoFencePendingTile = null;
+          this.hud.setAutoFenceState(true, false);
+          this.hud.showToast(t('toast.autoFenceOff'), 2.0);
+        }
+      }
+    }
+
+    // Continuous trailing fence placement while walking (places on previous tile once safely clear)
+    if (this.autoFenceMode && tool === 'fence') {
+      const curTileX = Math.floor(pos.x) + 0.5;
+      const curTileZ = Math.floor(pos.z) + 0.5;
+      if (!this.autoFencePendingTile) {
+        this.autoFencePendingTile = { tileX: curTileX, tileZ: curTileZ };
+      } else if (
+        curTileX !== this.autoFencePendingTile.tileX ||
+        curTileZ !== this.autoFencePendingTile.tileZ
+      ) {
+        const prev = this.autoFencePendingTile;
+        const distFromPrev = Math.hypot(pos.x - prev.tileX, pos.z - prev.tileZ);
+        if (distFromPrev >= 0.88) {
+          if (this.inventory.fences <= 0) {
+            this.autoFenceMode = false;
+            this.autoFencePendingTile = null;
+            this.hud.setAutoFenceState(true, false);
+            this.hud.showToast(t('toast.autoFenceOutOfFences'));
+          } else {
+            if (this.world.placeFenceAt(prev.tileX, prev.tileZ, pos)) {
+              this.inventory.fences -= 1;
+              this.hud.syncInventory(this.inventory);
+              this.farmer.triggerToolAction('build', prev.tileX, prev.tileZ);
+              const fy = this.world.getTerrainHeightAt(prev.tileX, prev.tileZ);
+              this.effects.spawnBurst(0x9c6c41, prev.tileX, fy + 0.45, prev.tileZ, 5);
+              if (this.inventory.fences <= 0) {
+                this.autoFenceMode = false;
+                this.autoFencePendingTile = null;
+                this.hud.setAutoFenceState(true, false);
+                this.hud.showToast(t('toast.autoFenceOutOfFences'));
+              } else {
+                this.autoFencePendingTile = { tileX: curTileX, tileZ: curTileZ };
+              }
+            } else {
+              this.autoFencePendingTile = { tileX: curTileX, tileZ: curTileZ };
+            }
+          }
+        }
+      }
+    }
+
+    if (this.input.consumePickupToggle()) {
+      if (this.carriedAnimal) {
+        this.dropCarriedAnimal();
+        return;
+      }
+      const pickCandidate = nearAnimal ?? this.findNearestAnimal(pos, 2.5);
+      if (pickCandidate) {
+        this.pickUpAnimal(pickCandidate);
+        return;
+      }
+    }
+
+    if (this.input.consumeFollowToggle()) {
+      const followCandidate = nearAnimal ?? this.findNearestAnimal(pos, 3.0);
+      if (followCandidate) {
+        this.toggleFollowAnimal(followCandidate);
+        return;
+      }
+    }
+
     if (this.input.consumeMountToggle()) {
+      if (nearTractor) {
+        this.mountTractor(nearTractor);
+        return;
+      }
       if (nearRideableAnimal) {
         this.mountAnimal(nearRideableAnimal);
         return;
       }
       if (nearAnimal && nearAnimal.isRideableSpecies() && !nearAnimal.isBaby) {
         this.hud.showToast(
-          `${nearAnimal.name} needs 100 Friendliness to ride (currently ${nearAnimal.friendliness}/100 ♥)`,
+          t('toast.need100Ride', { name: nearAnimal.name, val: nearAnimal.friendliness }),
         );
         return;
       }
@@ -1839,13 +2551,18 @@ export class Game {
 
     if (!this.input.consumeAction()) return;
 
+    if (this.carriedAnimal) {
+      this.dropCarriedAnimal();
+      return;
+    }
+
     if (nearDoor) {
       this.enterHouse();
       return;
     }
 
     if (nearTractor) {
-      this.mountTractor();
+      this.mountTractor(nearTractor);
       return;
     }
 
@@ -1896,18 +2613,29 @@ export class Game {
             nearAnimal.group.position.z,
             1.2,
           );
-          this.hud.showToast(
-            `${nearAnimal.name} reached 100 Friendliness! Press [F] to ride!`,
-            3.6,
-          );
+          this.hud.showToast(t('toast.reached100Ride', { name: nearAnimal.name }), 3.6);
         } else if (res.gained > 0) {
           this.hud.showToast(
-            `Petted ${nearAnimal.name}! Friendliness ${res.value}/100 (+${res.gained} ♥)`,
+            t('toast.petGain', { name: nearAnimal.name, val: res.value, gain: res.gained }),
           );
         } else {
           this.hud.showToast(
-            `Petted ${nearAnimal.name}! (Max Friendliness 100/100 ♥${nearAnimal.canMount() ? ' · [F] Ride!' : ''})`,
+            t('toast.petMax', {
+              name: nearAnimal.name,
+              ride: nearAnimal.canMount() ? t('prompt.rideTag') : '',
+            }),
           );
+        }
+        return;
+      }
+      if (nearFence) {
+        this.farmer.triggerToolAction('hand', nearFence.tileX, nearFence.tileZ);
+        if (this.world.removeFenceAt(nearFence.tileX, nearFence.tileZ)) {
+          this.inventory.fences += 1;
+          this.hud.syncInventory(this.inventory);
+          const fy = this.world.getTerrainHeightAt(nearFence.tileX, nearFence.tileZ);
+          this.effects.spawnBurst(0x9c6c41, nearFence.tileX, fy + 0.45, nearFence.tileZ, 7);
+          this.hud.showToast(t('toast.recoveredFence'));
         }
         return;
       }
@@ -1920,8 +2648,8 @@ export class Game {
             this.inventory.produce[harvested] += 1;
             this.effects.spawnFloatingIcon(this.textures.sparkleIcon, tileX, tileGroundY + 0.9, tileZ);
             this.effects.spawnBurst(0xffe066, tileX, tileGroundY + 0.4, tileZ, 6);
-            this.addFarmXp(veg.harvestXp);
-            this.hud.showToast(`Harvested ${veg.name} (+1, +${veg.harvestXp} XP)`);
+            this.hud.syncInventory(this.inventory);
+            this.hud.showToast(t('toast.harvested', { veg: tVeg(harvested) }));
           }
         } else {
           this.hud.showToast(
@@ -1957,9 +2685,9 @@ export class Game {
               this.farmer.group.position.y + 1.55,
               this.farmer.group.position.z,
             );
-            this.addFarmXp(6);
+            this.hud.syncInventory(this.inventory);
             this.hud.showToast(
-              `Caught a ${caught.name} at the ${waterBody?.isLake ? 'Lake' : 'Pond'} (+1 Fish, +6 XP)!`,
+              `Caught a ${caught.name} at the ${waterBody?.isLake ? 'Lake' : 'Pond'} (+1 Fish)!`,
             );
           },
           waterY,
@@ -1968,8 +2696,8 @@ export class Game {
       }
       this.farmer.triggerToolAction('hand');
     } else if (tool === 'axe') {
-      this.farmer.triggerToolAction('chop', nearTree?.x, nearTree?.z);
       if (nearTree) {
+        this.farmer.triggerToolAction('chop', nearTree.x, nearTree.z);
         const res = this.world.chopTree(nearTree);
         const ty = this.world.getTerrainHeightAt(nearTree.x, nearTree.z);
         this.effects.spawnBurst(0x8c5b32, nearTree.x, ty + 0.9, nearTree.z, res.felled ? 12 : 7);
@@ -1981,6 +2709,17 @@ export class Game {
         } else {
           this.hud.showToast(`Chopped tree (${res.remainingHp} hit${res.remainingHp > 1 ? 's' : ''} left)`);
         }
+      } else if (nearFence) {
+        this.farmer.triggerToolAction('chop', nearFence.tileX, nearFence.tileZ);
+        if (this.world.removeFenceAt(nearFence.tileX, nearFence.tileZ)) {
+          this.inventory.fences += 1;
+          this.hud.syncInventory(this.inventory);
+          const fy = this.world.getTerrainHeightAt(nearFence.tileX, nearFence.tileZ);
+          this.effects.spawnBurst(0x9c6c41, nearFence.tileX, fy + 0.45, nearFence.tileZ, 7);
+          this.hud.showToast(t('toast.recoveredFence'));
+        }
+      } else {
+        this.farmer.triggerToolAction('chop');
       }
     } else if (tool === 'shovel') {
       this.farmer.triggerToolAction('dig', tileX, tileZ);
@@ -2041,6 +2780,17 @@ export class Game {
         }
       }
     } else if (tool === 'fence') {
+      if (nearFence && nearFence.tileX === tileX && nearFence.tileZ === tileZ) {
+        this.farmer.triggerToolAction('build', nearFence.tileX, nearFence.tileZ);
+        if (this.world.removeFenceAt(nearFence.tileX, nearFence.tileZ)) {
+          this.inventory.fences += 1;
+          this.hud.syncInventory(this.inventory);
+          const fy = this.world.getTerrainHeightAt(nearFence.tileX, nearFence.tileZ);
+          this.effects.spawnBurst(0x9c6c41, nearFence.tileX, fy + 0.45, nearFence.tileZ, 7);
+          this.hud.showToast(t('toast.recoveredFence'));
+        }
+        return;
+      }
       this.farmer.triggerToolAction('build', tileX, tileZ);
       if (this.inventory.fences <= 0) {
         this.hud.showToast('No Fences left — craft more inside the Farmhouse!');
@@ -2087,7 +2837,6 @@ export class Game {
   }
 
   private handleWildAnimalTame(wild: FarmAnimal, allowFeedSeed: boolean): void {
-    const spec = ANIMAL_BY_ID[wild.speciesId];
     let stepAmount = 1;
     let fedLabel = '';
 
@@ -2108,19 +2857,12 @@ export class Game {
       }
     }
 
-    const pastureHome = new THREE.Vector3(
-      -5 + (this.rng() - 0.5) * 10,
-      0,
-      -12.5 + (this.rng() - 0.5) * 4,
-    );
+    const wildX = wild.group.position.x;
+    const wildZ = wild.group.position.z;
+    const pastureHome = this.findOpenPastureSpot();
     const res = wild.advanceTame(stepAmount, pastureHome);
 
-    this.effects.spawnFloatingIcon(
-      this.textures.heartIcon,
-      wild.group.position.x,
-      wy + 1.55,
-      wild.group.position.z,
-    );
+    this.effects.spawnFloatingIcon(this.textures.heartIcon, wildX, wy + 1.55, wildZ);
 
     if (res.tamed) {
       if (wild.wildId) {
@@ -2131,30 +2873,45 @@ export class Game {
       this.animals.push(wild);
       this.animalsGroup.add(wild.group);
 
+      // Celebratory burst where the wild animal was tamed
+      this.effects.spawnFloatingIcon(this.textures.sparkleIcon, wildX, wy + 2.0, wildZ, 1.25);
+      this.effects.spawnBurst(0xffe066, wildX, wy + 0.9, wildZ, 12);
+
+      // Welcome sparkle at its new base farm pasture spot
       this.effects.spawnFloatingIcon(
-        this.textures.sparkleIcon,
-        wild.group.position.x,
-        wy + 2.0,
-        wild.group.position.z,
-        1.25,
+        this.textures.heartIcon,
+        pastureHome.x,
+        pastureHome.y + 1.5,
+        pastureHome.z,
       );
-      this.effects.spawnBurst(0xffe066, wild.group.position.x, wy + 0.9, wild.group.position.z, 10);
-      this.addFarmXp(15);
-      this.hud.showToast(
-        `Tamed ${wild.name} (${wild.getRoleLabel()})! Heading to your farm pasture (+15 XP)!`,
-        3.6,
-      );
+
+      const role = tAnimalRole(wild.speciesId, wild.gender, wild.isBaby);
+      this.hud.showToast(t('toast.tamed', { name: wild.name, role }), 3.8);
     } else if (fedLabel) {
-      this.hud.showToast(
-        `Fed ${fedLabel} Seed to Wild ${spec.name} (${res.progress}/${res.required}) — almost tamed!`,
-        2.6,
-      );
+      const spName = tAnimalSpecies(wild.speciesId);
+      this.hud.showToast(`${spName} (${fedLabel}): ${res.progress}/${res.required}`, 2.6);
     } else {
-      this.hud.showToast(
-        `Calmed Wild ${spec.name} (${res.progress}/${res.required}) — pet again or feed Seeds [4]!`,
-        2.6,
-      );
+      const spName = tAnimalSpecies(wild.speciesId);
+      this.hud.showToast(`${spName}: ${res.progress}/${res.required}`, 2.6);
     }
+  }
+
+  private findOpenPastureSpot(): THREE.Vector3 {
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const px = -9.2 + this.rng() * 8.4;
+      const pz = -14.2 + this.rng() * 3.8;
+      if (!this.outdoorCollision.isPointBlocked(px, pz, 0.55)) {
+        const py = this.world.getTerrainHeightAt(px, pz);
+        return new THREE.Vector3(px, py, pz);
+      }
+    }
+    const fallbackX = -5.0;
+    const fallbackZ = -12.4;
+    return new THREE.Vector3(
+      fallbackX,
+      this.world.getTerrainHeightAt(fallbackX, fallbackZ),
+      fallbackZ,
+    );
   }
 
   private findNearestWildAnimal(pos: THREE.Vector3, maxDist: number): FarmAnimal | null {
@@ -2185,47 +2942,6 @@ export class Game {
       }
     }
     return best;
-  }
-
-  private createStarterAnimals(): FarmAnimal[] {
-    const rand = createSeededRandom(7788);
-    const starters: Array<{
-      name: string;
-      speciesId: AnimalSpeciesId;
-      gender: Gender;
-      x: number;
-      z: number;
-    }> = [
-      // Breeding pair of Chickens (Hen + Rooster) right in the yard
-      { name: 'Penny', speciesId: 'chicken', gender: 'female', x: -4.2, z: 3.4 },
-      { name: 'Cogburn', speciesId: 'chicken', gender: 'male', x: -6.8, z: 5.0 },
-      // Duck by the pond
-      { name: 'Quackers', speciesId: 'duck', gender: 'female', x: 2.6, z: 6.2 },
-      // Spacious back pasture: diverse gendered animals ready to pair & breed!
-      { name: 'Bessie', speciesId: 'cow', gender: 'female', x: -9.0, z: -12.2 },
-      { name: 'Bruno', speciesId: 'cow', gender: 'male', x: -6.5, z: -13.6 },
-      { name: 'Woolly', speciesId: 'sheep', gender: 'female', x: -4.2, z: -11.0 },
-      { name: 'Ramsay', speciesId: 'sheep', gender: 'male', x: -2.0, z: -13.5 },
-      { name: 'Pip', speciesId: 'pig', gender: 'female', x: 1.5, z: -12.0 },
-      { name: 'Billy', speciesId: 'goat', gender: 'male', x: 4.8, z: -11.5 },
-      { name: 'Bramble', speciesId: 'rabbit', gender: 'female', x: -0.8, z: -10.5 },
-      { name: 'Chestnut', speciesId: 'horse', gender: 'male', x: 8.0, z: -13.2 },
-      { name: 'Jenny', speciesId: 'donkey', gender: 'female', x: -11.0, z: -10.6 },
-      { name: 'Gobbles', speciesId: 'turkey', gender: 'male', x: 3.4, z: -14.2 },
-    ];
-
-    return starters.map(
-      (s) =>
-        new FarmAnimal({
-          name: s.name,
-          speciesId: s.speciesId,
-          gender: s.gender,
-          texture: this.textures.animals[s.speciesId],
-          home: new THREE.Vector3(s.x, 0, s.z),
-          roamRadius: 2.8,
-          rand,
-        }),
-    );
   }
 
   private createTileHighlight(): THREE.Mesh {

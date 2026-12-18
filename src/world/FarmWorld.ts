@@ -80,6 +80,7 @@ export interface FarmlandTile {
   cropId: VegetableId | null;
   stage: 0 | 1 | 2;
   growthTimer: number;
+  fallowDays: number;
   cropSprite: PixelSprite | null;
 }
 
@@ -94,7 +95,14 @@ interface ChoppableTree {
   shakeTimer: number;
 }
 
-export type BucketPropKind = 'rock' | 'bush' | 'wildflower' | 'tree' | 'stump' | 'snowdrift';
+export type BucketPropKind =
+  | 'rock'
+  | 'bush'
+  | 'wildflower'
+  | 'tree'
+  | 'stump'
+  | 'snowdrift'
+  | 'fence';
 
 export interface BucketHarvestHit {
   kind: BucketPropKind;
@@ -185,6 +193,12 @@ export class FarmWorld {
   private readonly placedPavers = new Set<string>();
   private readonly placedPaverMeshes = new Map<string, THREE.Mesh>();
   private readonly clearedTerrain = new Map<string, { tileX: number; tileZ: number; mesh: THREE.Mesh }>();
+  private readonly dugPonds = new Map<
+    string,
+    { tileX: number; tileZ: number; mesh: THREE.Mesh; rimMesh: THREE.Mesh }
+  >();
+  private readonly dugPondWaterMat: THREE.MeshStandardMaterial;
+  private readonly dugPondRimMat: THREE.MeshStandardMaterial;
   private readonly choppedTrees = new Set<string>();
   private readonly clearedProps = new Set<string>();
   private readonly extraPondFishColors: Array<'gold' | 'blue'> = [];
@@ -198,7 +212,7 @@ export class FarmWorld {
   private readonly porchLight: THREE.PointLight;
   private readonly merchantGroup: THREE.Group;
   private readonly merchantSpriteMesh: THREE.Mesh;
-  private readonly windmillBlades: THREE.Group;
+  private readonly windmillBlades: THREE.Group | null = null;
   private merchantPresent = false;
 
   private readonly drySoilMat: THREE.MeshStandardMaterial;
@@ -244,6 +258,17 @@ export class FarmWorld {
     this.textures = textures;
     this.collision = collision;
     this.waterTexture = textures.water;
+    this.dugPondWaterMat = new THREE.MeshStandardMaterial({
+      map: this.waterTexture,
+      roughness: 0.22,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.92,
+    });
+    this.dugPondRimMat = new THREE.MeshStandardMaterial({
+      color: 0x6b5438,
+      roughness: 0.96,
+    });
 
     this.drySoilMat = new THREE.MeshStandardMaterial({
       map: textures.tilledSoil,
@@ -337,16 +362,8 @@ export class FarmWorld {
 
     this.group.add(this.chunksGroup);
 
-    // Central starter farmstead landmarks
-    this.buildPond(textures, collision);
+    // Bare homestead: Farmhouse, Stone Well, and Merchant cart only
     this.porchLight = this.buildFarmhouse(textures, collision);
-    this.buildBarnAndSilo(textures, collision);
-    this.windmillBlades = this.buildWindmill(textures, collision);
-    this.buildGreenhouse(textures, collision);
-    this.buildWoodshed(textures, collision);
-    this.buildStarterGarden();
-    this.buildFences(collision);
-    this.buildBackPastureProps(textures, collision);
     this.buildStoneWell(textures, collision);
 
     const merchantBuilt = this.buildMerchantCart(textures);
@@ -376,8 +393,88 @@ export class FarmWorld {
     return true;
   }
 
+  private isCultivatedAt(x: number, z: number, pad = 0.65): boolean {
+    const minTx = Math.floor(x - pad);
+    const maxTx = Math.floor(x + pad);
+    const minTz = Math.floor(z - pad);
+    const maxTz = Math.floor(z + pad);
+    for (let ix = minTx; ix <= maxTx; ix++) {
+      for (let iz = minTz; iz <= maxTz; iz++) {
+        if (this.farmland.has(this.tileKey(ix + 0.5, iz + 0.5))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private clearClutterOnTile(tileX: number, tileZ: number): void {
+    for (const chunk of this.loadedChunks.values()) {
+      for (const prop of chunk.props) {
+        if (prop.cleared || prop.hasCollider) continue;
+        if (Math.hypot(prop.x - tileX, prop.z - tileZ) <= prop.radius + 0.55) {
+          prop.cleared = true;
+          prop.mesh.visible = false;
+          this.clearedProps.add(prop.id);
+        }
+      }
+    }
+  }
+
+  advanceDay(): { reverted: number; withered: number } {
+    let reverted = 0;
+    let withered = 0;
+    const toRemove: FarmlandTile[] = [];
+    for (const plot of this.farmland.values()) {
+      if (plot.cropId !== null) {
+        plot.fallowDays = 0;
+        if (plot.stage < 2 && !plot.watered) {
+          // Growing crop was not watered during the day -> dies/withers overnight
+          if (plot.cropSprite) {
+            this.group.remove(plot.cropSprite.mesh);
+            plot.cropSprite.mesh.geometry.dispose();
+            plot.cropSprite.mesh.material.dispose();
+            plot.cropSprite = null;
+          }
+          plot.cropId = null;
+          plot.stage = 0;
+          plot.growthTimer = 0;
+          plot.watered = false;
+          plot.soilMesh.material = this.drySoilMat;
+          withered += 1;
+        } else {
+          // Watered growing crop survives overnight, or mature crop stays ready to harvest
+          plot.watered = false;
+          plot.soilMesh.material = this.drySoilMat;
+        }
+        continue;
+      }
+      if (plot.fallowDays >= 1) {
+        toRemove.push(plot);
+      } else {
+        plot.fallowDays += 1;
+        plot.watered = false;
+        plot.soilMesh.material = this.drySoilMat;
+      }
+    }
+    for (const plot of toRemove) {
+      if (plot.cropSprite) {
+        this.group.remove(plot.cropSprite.mesh);
+        plot.cropSprite.mesh.geometry.dispose();
+        plot.cropSprite.mesh.material.dispose();
+        plot.cropSprite = null;
+      }
+      this.group.remove(plot.soilMesh);
+      plot.soilMesh.geometry.dispose();
+      this.farmland.delete(plot.key);
+      reverted += 1;
+    }
+    return { reverted, withered };
+  }
+
   tillTile(tileX: number, tileZ: number): boolean {
     if (!this.canTillAt(tileX, tileZ)) return false;
+    this.clearClutterOnTile(tileX, tileZ);
     const key = this.tileKey(tileX, tileZ);
     const soilGeo = this.buildConformingTileGeometry(tileX, tileZ, 0.98, 0.015);
     const soilMesh = new THREE.Mesh(soilGeo, this.drySoilMat);
@@ -393,6 +490,7 @@ export class FarmWorld {
       cropId: null,
       stage: 0,
       growthTimer: 0,
+      fallowDays: 0,
       cropSprite: null,
     });
     return true;
@@ -404,6 +502,7 @@ export class FarmWorld {
     plot.cropId = vegId;
     plot.stage = 0;
     plot.growthTimer = 0;
+    plot.fallowDays = 0;
     this.refreshCropSprite(plot);
     return true;
   }
@@ -429,6 +528,7 @@ export class FarmWorld {
     plot.cropId = null;
     plot.stage = 0;
     plot.growthTimer = 0;
+    plot.fallowDays = 0;
     plot.watered = false;
     plot.soilMesh.material = this.drySoilMat;
     return harvested;
@@ -499,8 +599,13 @@ export class FarmWorld {
     bucketX: number,
     bucketZ: number,
     sweepRadius = 1.2,
-  ): BucketHarvestHit[] {
+    options: { canCrushRocks: boolean; canFellTrees: boolean } = {
+      canCrushRocks: true,
+      canFellTrees: true,
+    },
+  ): { hits: BucketHarvestHit[]; blockedBy: 'rock' | 'tree' | null } {
     const hits: BucketHarvestHit[] = [];
+    let blockedBy: 'rock' | 'tree' | null = null;
 
     for (const chunk of this.loadedChunks.values()) {
       // Standing trees
@@ -510,6 +615,10 @@ export class FarmWorld {
         const dz = tree.z - bucketZ;
         const r = sweepRadius + 0.55;
         if (dx * dx + dz * dz <= r * r) {
+          if (!options.canFellTrees) {
+            blockedBy = blockedBy ?? 'tree';
+            continue;
+          }
           tree.standing = false;
           tree.canopyGroup.visible = false;
           this.choppedTrees.add(tree.id);
@@ -519,13 +628,21 @@ export class FarmWorld {
         }
       }
 
-      // Rocks, bushes, wildflowers, and stumps
+      // Rocks, bushes, wildflowers, snowdrifts, and stumps
       for (const prop of chunk.props) {
         if (prop.cleared) continue;
         const dx = prop.x - bucketX;
         const dz = prop.z - bucketZ;
         const r = sweepRadius + prop.radius;
         if (dx * dx + dz * dz <= r * r) {
+          if (prop.kind === 'rock' && !options.canCrushRocks) {
+            blockedBy = 'rock';
+            continue;
+          }
+          if (prop.kind === 'stump' && !options.canFellTrees) {
+            blockedBy = blockedBy ?? 'tree';
+            continue;
+          }
           prop.cleared = true;
           prop.mesh.visible = false;
           this.clearedProps.add(prop.id);
@@ -537,7 +654,26 @@ export class FarmWorld {
       }
     }
 
-    return hits;
+    // Recover placed fences swept by the lowered Front Loader Bucket
+    const fenceKeysToRemove: Array<{ tileX: number; tileZ: number }> = [];
+    const fenceR = sweepRadius + 0.45;
+    for (const key of this.placedFences) {
+      const [sx, sz] = key.split(',');
+      const fx = Number(sx);
+      const fz = Number(sz);
+      const dx = fx - bucketX;
+      const dz = fz - bucketZ;
+      if (dx * dx + dz * dz <= fenceR * fenceR) {
+        fenceKeysToRemove.push({ tileX: fx, tileZ: fz });
+      }
+    }
+    for (const f of fenceKeysToRemove) {
+      if (this.removeFenceAt(f.tileX, f.tileZ)) {
+        hits.push({ kind: 'fence', x: f.tileX, z: f.tileZ });
+      }
+    }
+
+    return { hits, blockedBy };
   }
 
   canPlaceFenceAt(tileX: number, tileZ: number, playerPos: THREE.Vector3): boolean {
@@ -644,35 +780,164 @@ export class FarmWorld {
     if (!this.canPlaceFenceAt(tileX, tileZ, playerPos)) return false;
     const key = this.tileKey(tileX, tileZ);
     this.placedFences.add(key);
+    this.collision.addBox(tileX, tileZ, 0.86, 0.86, `fence_${key}`);
+    this.rebuildFenceAndNeighbors(tileX, tileZ);
+    return true;
+  }
+
+  removeFenceAt(tileX: number, tileZ: number): boolean {
+    const key = this.tileKey(tileX, tileZ);
+    if (!this.placedFences.has(key)) return false;
+    this.placedFences.delete(key);
+    const existing = this.placedFenceGroups.get(key);
+    if (existing) {
+      this.group.remove(existing);
+      this.placedFenceGroups.delete(key);
+    }
+    this.collision.removeBox(`fence_${key}`);
+    this.rebuildFenceAndNeighbors(tileX, tileZ);
+    return true;
+  }
+
+  findPlacedFenceNear(
+    x: number,
+    z: number,
+    maxDist = 1.35,
+  ): { tileX: number; tileZ: number } | null {
+    let best: { tileX: number; tileZ: number } | null = null;
+    let bestDistSq = maxDist * maxDist;
+    for (const key of this.placedFences) {
+      const [sx, sz] = key.split(',');
+      const fx = Number(sx);
+      const fz = Number(sz);
+      const dSq = (fx - x) * (fx - x) + (fz - z) * (fz - z);
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        best = { tileX: fx, tileZ: fz };
+      }
+    }
+    return best;
+  }
+
+  private rebuildFenceAndNeighbors(tileX: number, tileZ: number): void {
+    const coords: Array<[number, number]> = [
+      [tileX, tileZ],
+      [tileX, tileZ - 1],
+      [tileX, tileZ + 1],
+      [tileX + 1, tileZ],
+      [tileX - 1, tileZ],
+    ];
+    for (const [cx, cz] of coords) {
+      if (this.placedFences.has(this.tileKey(cx, cz))) {
+        this.rebuildFenceVisual(cx, cz);
+      }
+    }
+  }
+
+  private rebuildFenceVisual(tileX: number, tileZ: number): void {
+    const key = this.tileKey(tileX, tileZ);
+    const prev = this.placedFenceGroups.get(key);
+    if (prev) {
+      this.group.remove(prev);
+      this.placedFenceGroups.delete(key);
+    }
 
     const fence = new THREE.Group();
     const groundY = this.getTerrainHeightAt(tileX, tileZ);
     fence.position.set(tileX, groundY, tileZ);
 
-    const postGeo = new THREE.BoxGeometry(0.18, 1.04, 0.18);
-    const postL = new THREE.Mesh(postGeo, this.woodMat);
-    postL.position.set(-0.38, 0.36, 0);
-    postL.castShadow = true;
-    postL.receiveShadow = true;
+    // Center post
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.06, 0.22), this.woodMat);
+    post.position.set(0, 0.37, 0);
+    post.castShadow = true;
+    post.receiveShadow = true;
+    fence.add(post);
 
-    const postR = new THREE.Mesh(postGeo, this.woodMat);
-    postR.position.set(0.38, 0.36, 0);
-    postR.castShadow = true;
-    postR.receiveShadow = true;
+    const hasN = this.placedFences.has(this.tileKey(tileX, tileZ - 1));
+    const hasS = this.placedFences.has(this.tileKey(tileX, tileZ + 1));
+    const hasE = this.placedFences.has(this.tileKey(tileX + 1, tileZ));
+    const hasW = this.placedFences.has(this.tileKey(tileX - 1, tileZ));
 
-    for (const ry of [0.3, 0.62]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.12, 0.12), this.woodMat);
-      rail.position.set(0, ry, 0);
-      rail.castShadow = true;
-      rail.receiveShadow = true;
-      fence.add(rail);
+    const addArm = (dx: number, dz: number) => {
+      const horiz = dx !== 0;
+      const geo = horiz
+        ? new THREE.BoxGeometry(0.54, 0.12, 0.12)
+        : new THREE.BoxGeometry(0.12, 0.12, 0.54);
+      for (const ry of [0.3, 0.62]) {
+        const rail = new THREE.Mesh(geo, this.woodMat);
+        rail.position.set(dx * 0.26, ry, dz * 0.26);
+        rail.castShadow = true;
+        rail.receiveShadow = true;
+        fence.add(rail);
+      }
+    };
+
+    if (hasN) addArm(0, -1);
+    if (hasS) addArm(0, 1);
+    if (hasE) addArm(1, 0);
+    if (hasW) addArm(-1, 0);
+
+    // Isolated standalone fence piece shows short decorative side rails
+    if (!hasN && !hasS && !hasE && !hasW) {
+      for (const ry of [0.3, 0.62]) {
+        const stub = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.11, 0.11), this.woodMat);
+        stub.position.set(0, ry, 0);
+        stub.castShadow = true;
+        fence.add(stub);
+      }
     }
 
-    fence.add(postL, postR);
     this.group.add(fence);
     this.placedFenceGroups.set(key, fence);
-    this.collision.addBox(tileX, tileZ, 0.94, 0.38, `fence_${key}`);
+  }
+
+  canDigPondAt(tileX: number, tileZ: number): boolean {
+    const key = this.tileKey(tileX, tileZ);
+    if (
+      this.dugPonds.has(key) ||
+      this.placedFences.has(key) ||
+      this.placedPavers.has(key) ||
+      this.isOnFarmhousePorch(tileX, tileZ)
+    ) {
+      return false;
+    }
+    if (this.collision.isPointBlocked(tileX, tileZ, 0.4)) return false;
+    if (this.sampleMinimapTerrain(tileX, tileZ) === 'water') return false;
     return true;
+  }
+
+  digPondAt(tileX: number, tileZ: number): { dug: boolean; y: number } {
+    if (!this.canDigPondAt(tileX, tileZ)) return { dug: false, y: 0 };
+    const key = this.tileKey(tileX, tileZ);
+
+    // Remove any farmland or cleared dirt overlay on this tile
+    const existingPlot = this.farmland.get(key);
+    if (existingPlot) {
+      this.group.remove(existingPlot.soilMesh);
+      if (existingPlot.cropSprite) {
+        this.group.remove(existingPlot.cropSprite.mesh);
+      }
+      this.farmland.delete(key);
+    }
+    const existingCleared = this.clearedTerrain.get(key);
+    if (existingCleared) {
+      this.group.remove(existingCleared.mesh);
+      existingCleared.mesh.geometry.dispose();
+      this.clearedTerrain.delete(key);
+    }
+
+    const rimGeo = this.buildConformingTileGeometry(tileX, tileZ, 1.04, 0.016);
+    const rimMesh = new THREE.Mesh(rimGeo, this.dugPondRimMat);
+    rimMesh.receiveShadow = true;
+
+    const waterGeo = this.buildConformingTileGeometry(tileX, tileZ, 0.86, 0.032);
+    const mesh = new THREE.Mesh(waterGeo, this.dugPondWaterMat);
+    mesh.receiveShadow = true;
+
+    this.group.add(rimMesh, mesh);
+    this.dugPonds.set(key, { tileX, tileZ, mesh, rimMesh });
+    this.collision.addBox(tileX, tileZ, 0.82, 0.82, `pond_dug_${key}`);
+    return { dug: true, y: this.getTerrainHeightAt(tileX, tileZ) };
   }
 
   canPlaceShedAt(tileX: number, tileZ: number, playerPos: THREE.Vector3): boolean {
@@ -796,10 +1061,13 @@ export class FarmWorld {
 
   addPondFish(color: 'gold' | 'blue'): void {
     this.extraPondFishColors.push(color);
-    const cx = this.pondCenter.x;
-    const cz = this.pondCenter.z;
+    const firstDug = this.dugPonds.values().next().value;
+    if (!firstDug) return;
+    const cx = firstDug.tileX;
+    const cz = firstDug.tileZ;
+    const baseY = this.getTerrainHeightAt(cx, cz);
     const idx = this.fish.length;
-    const fishGeo = new THREE.PlaneGeometry(0.68, 0.42);
+    const fishGeo = new THREE.PlaneGeometry(0.45, 0.28);
     fishGeo.rotateX(-Math.PI / 2);
     const fishMat = new THREE.MeshBasicMaterial({
       map: color === 'gold' ? this.textures.fishGold : this.textures.fishBlue,
@@ -807,14 +1075,14 @@ export class FarmWorld {
       side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(fishGeo, fishMat);
-    mesh.position.set(cx, -0.11, cz);
+    mesh.position.set(cx, baseY + 0.03, cz);
     this.group.add(mesh);
     this.fish.push({
       mesh,
       centerX: cx,
       centerZ: cz,
-      radiusX: 1.0 + (idx % 3) * 0.45,
-      radiusZ: 0.8 + ((idx + 1) % 3) * 0.35,
+      radiusX: 0.24,
+      radiusZ: 0.24,
       speed: (idx % 2 === 0 ? 1 : -1) * (0.55 + (idx % 4) * 0.08),
       phase: idx * 1.37,
     });
@@ -850,6 +1118,7 @@ export class FarmWorld {
     placedFences: SavedFence[];
     placedPavers: SavedPaver[];
     clearedTerrainTiles: SavedClearedTile[];
+    dugPondTiles: SavedClearedTile[];
     sheds: SavedShed[];
     choppedTrees: string[];
     clearedProps: string[];
@@ -864,6 +1133,7 @@ export class FarmWorld {
         cropId: plot.cropId,
         stage: plot.stage,
         growthTimer: plot.growthTimer,
+        fallowDays: plot.fallowDays,
       });
     }
 
@@ -884,6 +1154,11 @@ export class FarmWorld {
       clearedTerrainTiles.push({ tileX: entry.tileX, tileZ: entry.tileZ });
     }
 
+    const dugPondTiles: SavedClearedTile[] = [];
+    for (const entry of this.dugPonds.values()) {
+      dugPondTiles.push({ tileX: entry.tileX, tileZ: entry.tileZ });
+    }
+
     const sheds: SavedShed[] = this.sheds.map((s) => ({
       x: s.x,
       z: s.z,
@@ -897,6 +1172,7 @@ export class FarmWorld {
       placedFences,
       placedPavers,
       clearedTerrainTiles,
+      dugPondTiles,
       sheds,
       choppedTrees: Array.from(this.choppedTrees),
       clearedProps: Array.from(this.clearedProps),
@@ -933,6 +1209,15 @@ export class FarmWorld {
     }
     this.clearedTerrain.clear();
 
+    // Clear backhoe-dug custom pond tiles
+    for (const [key, entry] of this.dugPonds) {
+      this.group.remove(entry.mesh, entry.rimMesh);
+      entry.mesh.geometry.dispose();
+      entry.rimMesh.geometry.dispose();
+      this.collision.removeBox(`pond_dug_${key}`);
+    }
+    this.dugPonds.clear();
+
     // Clear player-placed fences
     for (const [key, group] of this.placedFenceGroups) {
       this.group.remove(group);
@@ -948,8 +1233,8 @@ export class FarmWorld {
     }
     this.sheds.length = 0;
 
-    // Clear extra purchased pond fish (keep the 4 starter pond fish)
-    while (this.fish.length > 4) {
+    // Clear purchased pond fish
+    while (this.fish.length > 0) {
       const removed = this.fish.pop();
       if (removed) {
         this.group.remove(removed.mesh);
@@ -977,7 +1262,6 @@ export class FarmWorld {
   resetToStarterWorld(focusX = 0, focusZ = 0): void {
     this.clearDynamicWorldState();
     this.worldSeed = Math.floor(Math.random() * 900_000) + 100_000;
-    this.buildStarterGarden();
     this.updateStreaming(focusX, focusZ);
   }
 
@@ -988,6 +1272,7 @@ export class FarmWorld {
       placedFences: SavedFence[];
       placedPavers?: SavedPaver[];
       clearedTerrainTiles?: SavedClearedTile[];
+      dugPondTiles?: SavedClearedTile[];
       sheds: SavedShed[];
       choppedTrees: string[];
       clearedProps: string[];
@@ -1002,10 +1287,7 @@ export class FarmWorld {
     for (const id of state.choppedTrees) this.choppedTrees.add(id);
     for (const id of state.clearedProps) this.clearedProps.add(id);
 
-    // Stream chunks around saved player/tractor position first
-    this.updateStreaming(focusX, focusZ);
-
-    // Restore farmland & crops directly
+    // Restore farmland & crops BEFORE streaming chunks so no props or wild animals spawn on cultivated tiles
     for (const f of state.farmland) {
       const key = this.tileKey(f.tileX, f.tileZ);
       const soilGeo = this.buildConformingTileGeometry(f.tileX, f.tileZ, 0.98, 0.015);
@@ -1025,6 +1307,7 @@ export class FarmWorld {
         cropId: f.cropId,
         stage: f.stage,
         growthTimer: f.growthTimer,
+        fallowDays: f.fallowDays ?? 0,
         cropSprite: null,
       };
       this.farmland.set(key, plot);
@@ -1032,6 +1315,9 @@ export class FarmWorld {
         this.refreshCropSprite(plot);
       }
     }
+
+    // Stream chunks around saved player/tractor position
+    this.updateStreaming(focusX, focusZ);
 
     // Restore placed fences
     const dummyPlayer = new THREE.Vector3(99999, 0, 99999);
@@ -1055,6 +1341,11 @@ export class FarmWorld {
       this.clearedTerrain.set(key, { tileX: cleared.tileX, tileZ: cleared.tileZ, mesh });
     }
 
+    // Restore backhoe-dug custom pond tiles
+    for (const pond of state.dugPondTiles ?? []) {
+      this.digPondAt(pond.tileX, pond.tileZ);
+    }
+
     // Restore player-built sheds
     for (const s of state.sheds) {
       const placed = this.placeShedAt(s.x, s.z, dummyPlayer, s.speciesId);
@@ -1076,13 +1367,6 @@ export class FarmWorld {
   findNearestWaterBody(
     pos: THREE.Vector3,
   ): { x: number; z: number; waterY: number; isLake: boolean } | null {
-    // Starter homestead pond
-    const dx0 = Math.abs(pos.x - this.pondCenter.x);
-    const dz0 = Math.abs(pos.z - this.pondCenter.z);
-    if (dx0 < 4.3 && dz0 < 3.7) {
-      return { x: this.pondCenter.x, z: this.pondCenter.z, waterY: 0, isLake: false };
-    }
-
     // Any loaded procedural lake or pond
     for (const chunk of this.loadedChunks.values()) {
       const lake = chunk.lake;
@@ -1093,6 +1377,21 @@ export class FarmWorld {
         return { x: lake.cx, z: lake.cz, waterY: lake.waterY, isLake: lake.isLake };
       }
     }
+
+    // Any player-dug backhoe pond tile
+    for (const pond of this.dugPonds.values()) {
+      const dx = Math.abs(pos.x - pond.tileX);
+      const dz = Math.abs(pos.z - pond.tileZ);
+      if (dx < 1.65 && dz < 1.65) {
+        return {
+          x: pond.tileX,
+          z: pond.tileZ,
+          waterY: this.getTerrainHeightAt(pond.tileX, pond.tileZ),
+          isLake: false,
+        };
+      }
+    }
+
     return null;
   }
 
@@ -1117,7 +1416,9 @@ export class FarmWorld {
     this.waterTexture.offset.y = Math.cos(elapsedSeconds * 0.35) * 0.06;
 
     // Animated windmill sails driven by weather wind strength
-    this.windmillBlades.rotation.z -= delta * 0.85 * windStrength;
+    if (this.windmillBlades) {
+      this.windmillBlades.rotation.z -= delta * 0.85 * windStrength;
+    }
 
     // Animated pixel fish swimming beneath starter pond & procedural chunk lakes
     const animateFish = (f: PondFish) => {
@@ -1141,11 +1442,11 @@ export class FarmWorld {
 
     // Subtle periodic pond surface ripples
     this.rippleTimer -= delta;
-    if (this.rippleTimer <= 0) {
+    if (this.rippleTimer <= 0 && this.fish.length > 0) {
       this.rippleTimer = 1.65;
       const pick = this.fish[Math.floor(elapsedSeconds) % this.fish.length];
       if (pick) {
-        effects.spawnWaterRipple(pick.mesh.position.x, -0.02, pick.mesh.position.z);
+        effects.spawnWaterRipple(pick.mesh.position.x, pick.mesh.position.y + 0.02, pick.mesh.position.z);
       }
     }
 
@@ -1408,9 +1709,7 @@ export class FarmWorld {
     const rocks: Array<{ x: number; z: number }> = [];
     const trees: Array<{ x: number; z: number }> = [];
     const flora: Array<{ x: number; z: number }> = [];
-    const lakes: Array<{ x: number; z: number; radius: number }> = [
-      { x: this.pondCenter.x, z: this.pondCenter.z, radius: 3.0 },
-    ];
+    const lakes: Array<{ x: number; z: number; radius: number }> = [];
 
     for (const chunk of this.loadedChunks.values()) {
       for (const tree of chunk.trees) {
@@ -1440,8 +1739,9 @@ export class FarmWorld {
   }
 
   sampleMinimapTerrain(wx: number, wz: number): MinimapTerrainKind {
-    // Starter pond
-    if (wx >= 4.5 && wx <= 10.5 && wz >= 3.0 && wz <= 8.0) {
+    // Player-dug custom backhoe ponds
+    const tileKey = this.tileKey(Math.floor(wx) + 0.5, Math.floor(wz) + 0.5);
+    if (this.dugPonds.has(tileKey)) {
       return 'water';
     }
     // Check deterministic chunk lakes (works for both loaded & distant expanded-map chunks)
@@ -1460,14 +1760,12 @@ export class FarmWorld {
       }
     }
     if (this.isOnDirtRoad(wx, wz)) return 'dirt';
-    const tileKey = this.tileKey(Math.floor(wx) + 0.5, Math.floor(wz) + 0.5);
     if (this.clearedTerrain.has(tileKey)) return 'dirt';
     if (this.isSnowBiomeAt(wx, wz)) return 'snow';
 
     const n = this.terrainNoise(wx, wz);
     const b = this.biomeNoise(wx, wz);
-    const distFromPond = Math.hypot(wx - this.pondCenter.x, wz - this.pondCenter.z);
-    if (distFromPond < 5.6 || (b > 0.46 && n > 0.08)) return 'sand';
+    if (b > 0.46 && n > 0.08) return 'sand';
 
     const inHomestead = Math.abs(wx) <= 24 && wz >= -24 && wz <= 20;
     if (inHomestead && ((wz < -18.5 && n > -0.1) || (wx > 14 && wz < -7 && n > 0.05))) {
@@ -1512,10 +1810,9 @@ export class FarmWorld {
 
     const n = this.terrainNoise(wx, wz);
     const b = this.biomeNoise(wx, wz);
-    const distFromPond = Math.hypot(wx - this.pondCenter.x, wz - this.pondCenter.z);
 
-    // Sandy pond shoreline + sandy frontier coves
-    if (distFromPond < 5.6 || (b > 0.46 && n > 0.08)) {
+    // Sandy frontier coves
+    if (b > 0.46 && n > 0.08) {
       return 'sand';
     }
 
@@ -1911,11 +2208,6 @@ export class FarmWorld {
         const wx = startX + lx + 0.5;
         const wz = startZ + lz + 0.5;
 
-        // Skip starter pond water footprint
-        if (wx >= 4.5 && wx <= 10.5 && wz >= 3.0 && wz <= 8.0) {
-          continue;
-        }
-
         // Skip generated lake/pond basin and surround it with a sandy or frosted shore
         if (lake) {
           const halfW = lake.width * 0.5;
@@ -2034,6 +2326,7 @@ export class FarmWorld {
         const wx = startX + 2.5 + rand() * (CHUNK_SIZE - 5);
         const wz = startZ + 2.5 + rand() * (CHUNK_SIZE - 5);
         if (this.isOnDirtRoad(wx, wz)) continue;
+        if (this.isCultivatedAt(wx, wz, 1.0)) continue;
         if (this.collision.isPointBlocked(wx, wz, 0.9)) continue;
 
         const isSnow = this.isSnowBiomeAt(wx, wz);
@@ -2093,6 +2386,7 @@ export class FarmWorld {
       const treeChance = biome < 0.15 ? 0.78 : biome > 0.44 ? 0.15 : 0.45;
       if (rand() > treeChance) continue;
 
+      if (this.isCultivatedAt(tx, tz, 1.15)) continue;
       if (this.collision.isPointBlocked(tx, tz, 1.75)) continue;
 
       const id = `${colliderPrefix}tree_${slot}`;
@@ -2186,6 +2480,7 @@ export class FarmWorld {
       const rz = startZ + 1.5 + rand() * (CHUNK_SIZE - 3);
       if (rx > -13 && rx < 13 && rz > -16 && rz < 10) continue;
       if (this.isOnDirtRoad(rx, rz)) continue;
+      if (this.isCultivatedAt(rx, rz, 0.95)) continue;
       if (this.collision.isPointBlocked(rx, rz, 1.35)) continue;
 
       const b = this.biomeNoise(rx, rz);
@@ -2260,6 +2555,7 @@ export class FarmWorld {
       if (fx >= 4.2 && fx <= 10.8 && fz >= 2.8 && fz <= 8.2) continue;
       if (this.isOnDirtRoad(fx, fz)) continue;
       if (this.isSnowBiomeAt(fx, fz)) continue;
+      if (this.isCultivatedAt(fx, fz, 0.55)) continue;
       if (this.collision.isPointBlocked(fx, fz, 0.45)) continue;
 
       const flowerId = `${colliderPrefix}flower_${slot}`;
@@ -2302,124 +2598,6 @@ export class FarmWorld {
       sprite.mesh.geometry.dispose();
       sprite.mesh.material.dispose();
     }
-  }
-
-  private buildPond(textures: PixelTextureKit, collision: CollisionSystem): void {
-    const cx = this.pondCenter.x;
-    const cz = this.pondCenter.z;
-    const pondW = 6.0;
-    const pondD = 5.0;
-
-    // Deep pond bed
-    const bed = new THREE.Mesh(
-      new THREE.PlaneGeometry(pondW, pondD),
-      new THREE.MeshStandardMaterial({ color: 0x1d4d63, roughness: 0.92 }),
-    );
-    bed.rotation.x = -Math.PI / 2;
-    bed.position.set(cx, -0.34, cz);
-    this.group.add(bed);
-
-    // Semi-transparent shimmering pixel water surface so swimming fish show clearly underneath
-    textures.water.repeat.set(pondW / 1.5, pondD / 1.5);
-    const waterMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(pondW, pondD),
-      new THREE.MeshStandardMaterial({
-        map: textures.water,
-        roughness: 0.18,
-        metalness: 0.08,
-        transparent: true,
-        opacity: 0.74,
-        emissive: 0x17526b,
-        emissiveIntensity: 0.18,
-      }),
-    );
-    waterMesh.rotation.x = -Math.PI / 2;
-    waterMesh.position.set(cx, -0.04, cz);
-    waterMesh.receiveShadow = true;
-    this.group.add(waterMesh);
-
-    // 4 animated pixel-art fish swimming just below the water surface
-    const fishConfigs = [
-      { tex: textures.fishGold, rx: 1.6, rz: 1.2, speed: 0.65, phase: 0.0 },
-      { tex: textures.fishBlue, rx: 1.8, rz: 0.9, speed: -0.55, phase: 2.1 },
-      { tex: textures.fishGold, rx: 1.1, rz: 1.5, speed: 0.72, phase: 4.0 },
-      { tex: textures.fishBlue, rx: 1.4, rz: 1.1, speed: -0.62, phase: 5.2 },
-    ];
-    for (const cfg of fishConfigs) {
-      const fishGeo = new THREE.PlaneGeometry(0.68, 0.42);
-      fishGeo.rotateX(-Math.PI / 2);
-      const fishMat = new THREE.MeshBasicMaterial({
-        map: cfg.tex,
-        alphaTest: 0.4,
-        side: THREE.DoubleSide,
-      });
-      const mesh = new THREE.Mesh(fishGeo, fishMat);
-      mesh.position.set(cx, -0.11, cz);
-      this.group.add(mesh);
-      this.fish.push({
-        mesh,
-        centerX: cx,
-        centerZ: cz,
-        radiusX: cfg.rx,
-        radiusZ: cfg.rz,
-        speed: cfg.speed,
-        phase: cfg.phase,
-      });
-    }
-
-    // Stone rim around pond
-    const rimMat = new THREE.MeshStandardMaterial({ map: textures.stone, roughness: 0.92 });
-    const nsGeo = new THREE.BoxGeometry(pondW + 0.4, 0.22, 0.28);
-    const ewGeo = new THREE.BoxGeometry(0.28, 0.22, pondD + 0.1);
-
-    const rimN = new THREE.Mesh(nsGeo, rimMat);
-    rimN.position.set(cx, 0.03, cz - pondD * 0.5);
-    const rimS = new THREE.Mesh(nsGeo, rimMat);
-    rimS.position.set(cx, 0.03, cz + pondD * 0.5);
-    const rimW = new THREE.Mesh(ewGeo, rimMat);
-    rimW.position.set(cx - pondW * 0.5, 0.03, cz);
-    const rimE = new THREE.Mesh(ewGeo, rimMat);
-    rimE.position.set(cx + pondW * 0.5, 0.03, cz);
-
-    for (const r of [rimN, rimS, rimW, rimE]) {
-      r.castShadow = true;
-      r.receiveShadow = true;
-      this.group.add(r);
-    }
-
-    // Wooden fishing dock on the west shore of the pond
-    const dock = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.18, 1.4), this.woodMat);
-    dock.position.set(cx - pondW * 0.5 - 0.15, 0.08, cz);
-    dock.castShadow = true;
-    dock.receiveShadow = true;
-    this.group.add(dock);
-
-    // Lily pads & reeds
-    const lilyMat = new THREE.MeshStandardMaterial({ color: 0x4ca64c, roughness: 0.85 });
-    for (const [lx, lz] of [
-      [cx - 1.4, cz - 1.1],
-      [cx + 1.5, cz + 1.2],
-      [cx + 1.7, cz - 1.2],
-    ]) {
-      const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.03, 7), lilyMat);
-      pad.position.set(lx, -0.02, lz);
-      pad.receiveShadow = true;
-      this.group.add(pad);
-    }
-
-    for (const [rx, rz] of [
-      [cx - 2.7, cz - 2.1],
-      [cx + 2.8, cz - 2.0],
-      [cx + 2.8, cz + 1.9],
-      [cx - 2.0, cz + 2.4],
-    ]) {
-      const sprite = new PixelSprite({ texture: textures.cattail, width: 0.72, height: 0.92 });
-      sprite.mesh.position.set(rx, 0, rz);
-      this.group.add(sprite.mesh);
-      this.swayingProps.push({ mesh: sprite.mesh, phase: rx + rz, amplitude: 0.05 });
-    }
-
-    collision.addBox(cx, cz, pondW + 0.3, pondD + 0.3, 'pond');
   }
 
   private buildFarmhouse(
@@ -2560,137 +2738,6 @@ export class FarmWorld {
     return porchLight;
   }
 
-  private buildStarterGarden(): void {
-    const starterCrops: VegetableId[] = [
-      'turnip',
-      'carrot',
-      'tomato',
-      'pumpkin',
-      'corn',
-      'cabbage',
-      'radish',
-      'eggplant',
-      'pepper',
-      'onion',
-      'lettuce',
-      'potato',
-    ];
-    let idx = 0;
-    for (let x = 3; x <= 9; x++) {
-      for (let z = -5; z <= -1; z++) {
-        const tx = x + 0.5;
-        const tz = z + 0.5;
-        this.tillTile(tx, tz);
-        // Leave a walking aisle at x === 6
-        if (x === 6) continue;
-        const vegId = starterCrops[idx % starterCrops.length];
-        this.plantCrop(tx, tz, vegId);
-        const plot = this.farmland.get(this.tileKey(tx, tz));
-        if (plot) {
-          plot.stage = idx % 3 === 0 ? 1 : 2;
-          if (plot.stage === 1) {
-            plot.watered = true;
-            plot.soilMesh.material = this.wetSoilMat;
-          }
-          this.refreshCropSprite(plot);
-        }
-        idx++;
-      }
-    }
-  }
-
-  private buildFences(collision: CollisionSystem): void {
-    const addFenceRun = (x1: number, z1: number, x2: number, z2: number) => {
-      const length = Math.hypot(x2 - x1, z2 - z1);
-      const midX = (x1 + x2) * 0.5;
-      const midZ = (z1 + z2) * 0.5;
-      const isHorizontal = Math.abs(x2 - x1) >= Math.abs(z2 - z1);
-
-      for (const ry of [0.3, 0.62]) {
-        const railGeo = isHorizontal
-          ? new THREE.BoxGeometry(length, 0.11, 0.1)
-          : new THREE.BoxGeometry(0.1, 0.11, length);
-        const rail = new THREE.Mesh(railGeo, this.woodMat);
-        rail.position.set(midX, ry, midZ);
-        rail.castShadow = true;
-        rail.receiveShadow = true;
-        this.group.add(rail);
-      }
-
-      const postCount = Math.max(2, Math.round(length / 1.6) + 1);
-      const postGeo = new THREE.BoxGeometry(0.16, 0.85, 0.16);
-      for (let i = 0; i < postCount; i++) {
-        const t = i / (postCount - 1);
-        const post = new THREE.Mesh(postGeo, this.woodMat);
-        post.position.set(
-          THREE.MathUtils.lerp(x1, x2, t),
-          0.425,
-          THREE.MathUtils.lerp(z1, z2, t),
-        );
-        post.castShadow = true;
-        post.receiveShadow = true;
-        this.group.add(post);
-      }
-
-      collision.addBox(
-        midX,
-        midZ,
-        isHorizontal ? length + 0.15 : 0.28,
-        isHorizontal ? 0.28 : length + 0.15,
-      );
-    };
-
-    // East garden fence with open west entrance
-    addFenceRun(2.4, -5.6, 10.6, -5.6);
-    addFenceRun(10.6, -5.6, 10.6, -0.4);
-    addFenceRun(2.4, -0.4, 10.6, -0.4);
-    addFenceRun(2.4, -5.6, 2.4, -3.9);
-    addFenceRun(2.4, -2.1, 2.4, -0.4);
-
-    // Spacious back pasture fence behind the farmhouse (with wide open gate at x = -0.6..2.2)
-    addFenceRun(-14.2, -16.6, 11.4, -16.6);
-    addFenceRun(-14.2, -16.6, -14.2, -8.2);
-    addFenceRun(11.4, -16.6, 11.4, -8.2);
-    addFenceRun(-14.2, -8.2, -0.8, -8.2);
-    addFenceRun(2.2, -8.2, 11.4, -8.2);
-
-    // Cozy south-west yard pasture corner fence
-    addFenceRun(-13.5, 10.5, -4.0, 10.5);
-    addFenceRun(-13.5, 3.0, -13.5, 10.5);
-  }
-
-  private buildBackPastureProps(
-    textures: PixelTextureKit,
-    collision: CollisionSystem,
-  ): void {
-    // Hay bale & water trough in the spacious back pasture
-    const hayMat = new THREE.MeshStandardMaterial({ color: 0xe0b95a, roughness: 0.96 });
-    for (const [hx, hz] of [
-      [-11.8, -14.8],
-      [-10.5, -14.6],
-    ]) {
-      const bale = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.72, 0.85), hayMat);
-      bale.position.set(hx, 0.36, hz);
-      bale.castShadow = true;
-      bale.receiveShadow = true;
-      this.group.add(bale);
-      collision.addBox(hx, hz, 1.1, 0.9);
-    }
-
-    const trough = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.52, 0.8), this.woodMat);
-    trough.position.set(5.5, 0.26, -15.2);
-    trough.castShadow = true;
-    trough.receiveShadow = true;
-    const troughWater = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.9, 0.55),
-      new THREE.MeshStandardMaterial({ map: textures.water, roughness: 0.2 }),
-    );
-    troughWater.rotation.x = -Math.PI / 2;
-    troughWater.position.set(5.5, 0.53, -15.2);
-    this.group.add(trough, troughWater);
-    collision.addBox(5.5, -15.2, 2.3, 0.9);
-  }
-
   private buildStoneWell(
     textures: PixelTextureKit,
     collision: CollisionSystem,
@@ -2730,222 +2777,5 @@ export class FarmWorld {
 
     this.group.add(well);
     collision.addBox(wx, wz, 1.5, 1.5, 'well');
-  }
-
-  private buildBarnAndSilo(
-    textures: PixelTextureKit,
-    collision: CollisionSystem,
-  ): void {
-    const barn = new THREE.Group();
-    const bx = -12.5;
-    const bz = -20.2;
-    barn.position.set(bx, 0, bz);
-
-    const wallMat = new THREE.MeshStandardMaterial({ map: textures.barnWall, roughness: 0.9 });
-    const roofMat = new THREE.MeshStandardMaterial({ map: textures.roofShingle, roughness: 0.9 });
-    const whiteTrim = new THREE.MeshStandardMaterial({ color: 0xf4ece0, roughness: 0.85 });
-    const stoneMat = new THREE.MeshStandardMaterial({ map: textures.stone, roughness: 0.92 });
-
-    const body = new THREE.Mesh(new THREE.BoxGeometry(5.6, 3.1, 4.2), wallMat);
-    body.position.y = 1.55;
-    body.castShadow = true;
-    body.receiveShadow = true;
-
-    const roofL = new THREE.Mesh(new THREE.BoxGeometry(6.1, 0.22, 3.0), roofMat);
-    roofL.position.set(0, 3.85, -1.1);
-    roofL.rotation.x = -0.62;
-    roofL.castShadow = true;
-
-    const roofR = new THREE.Mesh(new THREE.BoxGeometry(6.1, 0.22, 3.0), roofMat);
-    roofR.position.set(0, 3.85, 1.1);
-    roofR.rotation.x = 0.62;
-    roofR.castShadow = true;
-
-    // Classic white barn door trim
-    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(2.1, 2.2, 0.14), whiteTrim);
-    doorFrame.position.set(0, 1.1, 2.12);
-    const doorInner = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.9, 0.16), wallMat);
-    doorInner.position.set(0, 1.08, 2.13);
-    const loftWindow = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 0.16), whiteTrim);
-    loftWindow.position.set(0, 2.65, 2.12);
-
-    barn.add(body, roofL, roofR, doorFrame, doorInner, loftWindow);
-    this.group.add(barn);
-    collision.addBox(bx, bz, 5.8, 4.4, 'barn');
-
-    // Tall Stone Grain Silo beside the Barn
-    const sx = -17.4;
-    const sz = -19.8;
-    const silo = new THREE.Group();
-    silo.position.set(sx, 0, sz);
-
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.45, 5.2, 12), stoneMat);
-    tower.position.y = 2.6;
-    tower.castShadow = true;
-    tower.receiveShadow = true;
-
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(1.38, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), roofMat);
-    dome.position.y = 5.2;
-    dome.castShadow = true;
-
-    silo.add(tower, dome);
-    this.group.add(silo);
-    collision.addBox(sx, sz, 3.0, 3.0, 'silo');
-  }
-
-  private buildWindmill(
-    textures: PixelTextureKit,
-    collision: CollisionSystem,
-  ): THREE.Group {
-    const wx = 18.2;
-    const wz = -10.5;
-    const mill = new THREE.Group();
-    mill.position.set(wx, 0, wz);
-
-    const stoneMat = new THREE.MeshStandardMaterial({ map: textures.stone, roughness: 0.92 });
-    const roofMat = new THREE.MeshStandardMaterial({ map: textures.roofShingle, roughness: 0.9 });
-    const sailMat = new THREE.MeshStandardMaterial({ color: 0xf7ebd2, roughness: 0.85 });
-
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.65, 5.6, 8), stoneMat);
-    tower.position.y = 2.8;
-    tower.castShadow = true;
-    tower.receiveShadow = true;
-
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(1.35, 1.35, 8), roofMat);
-    cap.position.y = 6.25;
-    cap.castShadow = true;
-
-    const door = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.4, 0.25), this.woodMat);
-    door.position.set(0, 0.7, 1.55);
-
-    const blades = new THREE.Group();
-    blades.position.set(0, 4.9, 1.25);
-
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.4, 8), this.woodMat);
-    hub.rotation.x = Math.PI / 2;
-    blades.add(hub);
-
-    for (let i = 0; i < 4; i++) {
-      const arm = new THREE.Group();
-      arm.rotation.z = (i * Math.PI) / 2;
-      const spar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.7, 0.12), this.woodMat);
-      spar.position.y = 1.35;
-      const sail = new THREE.Mesh(new THREE.BoxGeometry(0.62, 2.1, 0.05), sailMat);
-      sail.position.set(0.32, 1.55, 0.03);
-      sail.castShadow = true;
-      arm.add(spar, sail);
-      blades.add(arm);
-    }
-
-    mill.add(tower, cap, door, blades);
-    this.group.add(mill);
-    collision.addBox(wx, wz, 3.4, 3.4, 'windmill');
-    return blades;
-  }
-
-  private buildGreenhouse(
-    textures: PixelTextureKit,
-    collision: CollisionSystem,
-  ): void {
-    const gx = 16.5;
-    const gz = -1.2;
-    const gh = new THREE.Group();
-    gh.position.set(gx, 0, gz);
-
-    const stoneMat = new THREE.MeshStandardMaterial({ map: textures.stone, roughness: 0.92 });
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: 0xbff0ff,
-      transparent: true,
-      opacity: 0.46,
-      roughness: 0.15,
-      metalness: 0.1,
-    });
-
-    const base = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.55, 3.6), stoneMat);
-    base.position.y = 0.275;
-    base.castShadow = true;
-    base.receiveShadow = true;
-
-    const glassWalls = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.75, 3.4), glassMat);
-    glassWalls.position.y = 1.42;
-
-    const roofL = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.1, 2.2), glassMat);
-    roofL.position.set(0, 2.68, -0.9);
-    roofL.rotation.x = -0.52;
-
-    const roofR = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.1, 2.2), glassMat);
-    roofR.position.set(0, 2.68, 0.9);
-    roofR.rotation.x = 0.52;
-
-    // Timber corner posts
-    for (const px of [-2.22, 0, 2.22]) {
-      for (const pz of [-1.72, 1.72]) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.3, 0.14), this.woodMat);
-        post.position.set(px, 1.15, pz);
-        gh.add(post);
-      }
-    }
-
-    // Lush crops visible inside the greenhouse
-    const bed = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.3, 2.4), this.wetSoilMat);
-    bed.position.y = 0.42;
-    gh.add(base, bed, glassWalls, roofL, roofR);
-
-    for (const [cx, cz] of [
-      [-1.0, -0.5],
-      [0, -0.5],
-      [1.0, -0.5],
-      [-1.0, 0.5],
-      [0, 0.5],
-      [1.0, 0.5],
-    ]) {
-      const sprite = new PixelSprite({
-        texture: cx < 0 ? textures.crops.tomato : cx === 0 ? textures.crops.pepper : textures.crops.corn,
-        width: 0.72,
-        height: 0.85,
-        castShadow: false,
-      });
-      sprite.mesh.position.set(cx, 0.55, cz);
-      gh.add(sprite.mesh);
-    }
-
-    this.group.add(gh);
-    collision.addBox(gx, gz, 4.8, 3.8, 'greenhouse');
-  }
-
-  private buildWoodshed(
-    textures: PixelTextureKit,
-    collision: CollisionSystem,
-  ): void {
-    const cx = -18.5;
-    const cz = 4.6;
-    const cabin = new THREE.Group();
-    cabin.position.set(cx, 0, cz);
-
-    const roofMat = new THREE.MeshStandardMaterial({ map: textures.roofShingle, roughness: 0.9 });
-    const barkMat = new THREE.MeshStandardMaterial({ map: textures.bark, roughness: 0.95 });
-
-    const body = new THREE.Mesh(new THREE.BoxGeometry(3.8, 2.1, 3.0), this.woodMat);
-    body.position.y = 1.05;
-    body.castShadow = true;
-    body.receiveShadow = true;
-
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(4.3, 0.22, 3.5), roofMat);
-    roof.position.y = 2.25;
-    roof.rotation.x = 0.14;
-    roof.castShadow = true;
-
-    // Stacked firewood logs outside the woodshed
-    for (let i = 0; i < 4; i++) {
-      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 1.1, 7), barkMat);
-      log.rotation.z = Math.PI / 2;
-      log.position.set(2.35, 0.18 + (i >= 2 ? 0.28 : 0), (i % 2 === 0 ? -0.22 : 0.22));
-      log.castShadow = true;
-      cabin.add(log);
-    }
-
-    cabin.add(body, roof);
-    this.group.add(cabin);
-    collision.addBox(cx, cz, 4.2, 3.2, 'woodshed');
   }
 }
